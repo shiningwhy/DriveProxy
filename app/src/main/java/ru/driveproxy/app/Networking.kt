@@ -55,7 +55,7 @@ class AppPrefs(context: Context) {
         set(v) { p.edit().putLong("last_response_at", v).apply() }
 }
 
-data class PageResponse(val id: String, val url: String, val html: String, val createdAt: Long, val statusCode: Int)
+data class PageResponse(val id: String, val url: String, val text: String, val contentType: String, val filename: String, val createdAt: Long, val statusCode: Int)
 
 object Pkce {
     fun newVerifier(): String {
@@ -176,7 +176,9 @@ object YandexDisk {
                 val candidate = PageResponse(
                     id = json.optString("id", item.optString("name")),
                     url = json.optString("url"),
-                    html = json.optString("html"),
+                    text = json.optString("text", json.optString("html")),
+                    contentType = json.optString("content_type", "text/html"),
+                    filename = json.optString("filename", "response.txt"),
                     createdAt = createdAt,
                     statusCode = json.optInt("status_code", 0)
                 )
