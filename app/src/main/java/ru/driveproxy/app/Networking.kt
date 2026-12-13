@@ -15,7 +15,6 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 private val http = OkHttpClient.Builder()
@@ -50,9 +49,12 @@ class AppPrefs(context: Context) {
     var sentCount: Int
         get() = p.getInt("sent_count", 0)
         set(v) { p.edit().putInt("sent_count", v).apply() }
-    var lastResponseAt: Long
-        get() = p.getLong("last_response_at", 0L)
-        set(v) { p.edit().putLong("last_response_at", v).apply() }
+    var pendingRequestId: String
+        get() = p.getString("pending_request_id", "") ?: ""
+        set(v) { p.edit().putString("pending_request_id", v).apply() }
+    var favoritesJson: String
+        get() = p.getString("favorites_json", "[]") ?: "[]"
+        set(v) { p.edit().putString("favorites_json", v).apply() }
 }
 
 data class PageResponse(val id: String, val url: String, val text: String, val contentType: String, val filename: String, val createdAt: Long, val statusCode: Int)
@@ -82,11 +84,7 @@ object YandexOAuth {
             .add("redirect_uri", REDIRECT_URI)
             .add("code_verifier", verifier)
             .build()
-        val request = Request.Builder()
-            .url("https://oauth.yandex.ru/token")
-            .post(body)
-            .build()
-
+        val request = Request.Builder().url("https://oauth.yandex.ru/token").post(body).build()
         http.newCall(request).execute().use { response ->
             val responseText = response.body?.string().orEmpty()
             if (!response.isSuccessful) error(parseError(responseText, "OAuth HTTP ${response.code}"))
@@ -109,91 +107,50 @@ object YandexDisk {
         ensureFolder(token, "$base/requests")
         ensureFolder(token, "$base/responses")
         ensureFolder(token, "$base/status")
-
         val path = "$base/requests/$id.json"
         val uploadUrl = "$API/resources/upload?path=${enc(path)}&overwrite=false"
-        val getUpload = Request.Builder()
-            .url(uploadUrl)
-            .header("Authorization", "OAuth $token")
-            .get()
-            .build()
-
-        val href = http.newCall(getUpload).execute().use { response ->
+        val href = http.newCall(Request.Builder().url(uploadUrl).header("Authorization", "OAuth $token").get().build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) error(parseError(body, "Не удалось получить ссылку загрузки (${response.code})"))
             JSONObject(body).getString("href")
         }
-
-        val put = Request.Builder()
-            .url(href)
-            .put(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        http.newCall(put).execute().use { response ->
-            if (!response.isSuccessful) error("Ошибка загрузки файла: HTTP ${response.code}")
+        http.newCall(Request.Builder().url(href).put(json.toRequestBody("application/json; charset=utf-8".toMediaType())).build()).execute().use {
+            if (!it.isSuccessful) error("Ошибка загрузки файла: HTTP ${it.code}")
         }
     }
 
-    suspend fun findNextResponse(token: String, nickname: String, afterTimestamp: Long): PageResponse? =
-        withContext(Dispatchers.IO) {
-            val folder = "app:/DriveProxy/$nickname/responses"
-            val listRequest = Request.Builder()
-                .url("$API/resources?path=${enc(folder)}&limit=100&sort=name")
-                .header("Authorization", "OAuth $token")
-                .get()
-                .build()
-
-            val items = http.newCall(listRequest).execute().use { response ->
-                if (response.code == 404) return@withContext null
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) error(parseError(body, "Не удалось проверить ответы (${response.code})"))
-                JSONObject(body).optJSONObject("_embedded")?.optJSONArray("items")
-            } ?: return@withContext null
-
-            var selected: PageResponse? = null
-            for (index in 0 until items.length()) {
-                val item = items.optJSONObject(index) ?: continue
-                if (item.optString("type") != "file") continue
-                val path = item.optString("path")
-                if (!path.endsWith(".json")) continue
-
-                val downloadRequest = Request.Builder()
-                    .url("$API/resources/download?path=${enc(path)}")
-                    .header("Authorization", "OAuth $token")
-                    .get()
-                    .build()
-                val href = http.newCall(downloadRequest).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) error(parseError(body, "Не удалось получить ответ (${response.code})"))
-                    JSONObject(body).getString("href")
-                }
-                val jsonText = http.newCall(Request.Builder().url(href).get().build()).execute().use { response ->
-                    if (!response.isSuccessful) error("Ошибка скачивания ответа: HTTP ${response.code}")
-                    response.body?.string().orEmpty()
-                }
-                val json = JSONObject(jsonText)
-                val createdAt = json.optLong("created_at", 0L)
-                if (createdAt <= afterTimestamp) continue
-                val candidate = PageResponse(
-                    id = json.optString("id", item.optString("name")),
-                    url = json.optString("url"),
-                    text = json.optString("text", json.optString("html")),
-                    contentType = json.optString("content_type", "text/html"),
-                    filename = json.optString("filename", "response.txt"),
-                    createdAt = createdAt,
-                    statusCode = json.optInt("status_code", 0)
-                )
-                if (selected == null || candidate.createdAt < selected.createdAt) selected = candidate
-            }
-            selected
+    suspend fun findResponse(token: String, nickname: String, requestId: String): PageResponse? = withContext(Dispatchers.IO) {
+        if (requestId.isBlank()) return@withContext null
+        val path = "app:/DriveProxy/$nickname/responses/$requestId.json"
+        val href = http.newCall(
+            Request.Builder().url("$API/resources/download?path=${enc(path)}")
+                .header("Authorization", "OAuth $token").get().build()
+        ).execute().use { response ->
+            if (response.code == 404) return@withContext null
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error(parseError(body, "Не удалось проверить ответ (${response.code})"))
+            JSONObject(body).getString("href")
         }
+        val jsonText = http.newCall(Request.Builder().url(href).get().build()).execute().use { response ->
+            if (!response.isSuccessful) error("Ошибка скачивания ответа: HTTP ${response.code}")
+            response.body?.string().orEmpty()
+        }
+        val json = JSONObject(jsonText)
+        if (json.optString("id") != requestId) return@withContext null
+        PageResponse(
+            id = json.optString("id"),
+            url = json.optString("url"),
+            text = json.optString("text", json.optString("html")),
+            contentType = json.optString("content_type", "text/html"),
+            filename = json.optString("filename", "response.txt"),
+            createdAt = json.optLong("created_at", 0L),
+            statusCode = json.optInt("status_code", 0)
+        )
+    }
 
     private fun ensureFolder(token: String, path: String) {
-        val url = "$API/resources?path=${enc(path)}"
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "OAuth $token")
-            .put(emptyBody)
-            .build()
+        val request = Request.Builder().url("$API/resources?path=${enc(path)}")
+            .header("Authorization", "OAuth $token").put(emptyBody).build()
         http.newCall(request).execute().use { response ->
             if (response.isSuccessful || response.code == 409) return
             val body = response.body?.string().orEmpty()
@@ -206,26 +163,19 @@ object YandexDisk {
 
 data class RequestPayload(val id: String, val url: String) {
     fun toJson(): String = JSONObject()
-        .put("id", id)
-        .put("url", url)
-        .put("method", "GET")
-        .put("created_at", System.currentTimeMillis() / 1000)
-        .put("source", "android")
-        .toString(2)
+        .put("id", id).put("url", url).put("method", "GET")
+        .put("created_at", System.currentTimeMillis() / 1000).put("source", "android").toString(2)
 }
 
 object RequestIds {
-    fun next(context: Context): String {
-        val prefs = context.getSharedPreferences("request_ids", Context.MODE_PRIVATE)
-        val next = prefs.getLong("counter", 0L) + 1L
-        prefs.edit().putLong("counter", next).apply()
-        return "%08d-%s".format(next, UUID.randomUUID().toString().take(8))
+    private const val ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    fun next(): String {
+        val random = SecureRandom()
+        return buildString(20) { repeat(20) { append(ALPHABET[random.nextInt(ALPHABET.length)]) } }
     }
 }
 
 private fun parseError(body: String, fallback: String): String = try {
     val json = JSONObject(body)
     json.optString("message").ifBlank { json.optString("error_description").ifBlank { fallback } }
-} catch (_: Exception) {
-    fallback
-}
+} catch (_: Exception) { fallback }
