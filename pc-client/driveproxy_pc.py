@@ -251,18 +251,42 @@ class DriveProxyApp:
             created_at = int(payload.get("created_at") or 0)
             if created_at and created_at < self.started_at:
                 self.log(f"Пропускаю старый запрос {filename}, созданный до запуска клиента.")
+                self.delete_request(path)
                 return
-            url = payload.get("url", "")
-            parsed = urllib.parse.urlparse(url)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc:
-                raise ValueError("В JSON нет корректного HTTP(S)-адреса.")
-            self.log(f"Получен запрос: {url}")
-            self.set_status("Загружаю мобильную версию сайта в фоновом Chromium…")
-            self.capture_and_upload_response(request_id, url)
+            if payload.get("action") == "tap":
+                x = float(payload.get("x", -1))
+                y = float(payload.get("y", -1))
+                scroll_y = float(payload.get("scroll_y", 0))
+                if not (0 <= x <= 412 and 0 <= y <= 915 and 0 <= scroll_y <= 1000000):
+                    raise ValueError("Некорректные координаты удалённого нажатия.")
+                url = payload.get("url", "")
+                self.log(f"Удалённое нажатие: x={x:.0f}, y={y:.0f}")
+                self.set_status("Выполняю действие на удалённой странице…")
+                self.capture_and_upload_response(request_id, url, action=payload)
+            else:
+                url = payload.get("url", "")
+                parsed = urllib.parse.urlparse(url)
+                if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                    raise ValueError("В JSON нет корректного HTTP(S)-адреса.")
+                self.log(f"Получен запрос: {url}")
+                self.set_status("Загружаю мобильную версию сайта в фоновом Chromium…")
+                self.capture_and_upload_response(request_id, url, load_lazy=True)
+            self.delete_request(path)
         except Exception as exc:
             self.log(f"Не удалось обработать {filename}: {exc}")
 
-    def capture_and_upload_response(self, request_id, url):
+    def delete_request(self, path):
+        """Remove a request after its response has been published."""
+        try:
+            response = self.api("DELETE", "/resources", params={"path": path})
+            if response.status_code not in (202, 204, 404):
+                response.raise_for_status()
+            else:
+                self.log(f"Удалён обработанный запрос: {os.path.basename(path)}")
+        except Exception as exc:
+            self.log(f"Не удалось удалить запрос {os.path.basename(path)}: {exc}")
+
+    def capture_and_upload_response(self, request_id, url, action=None, load_lazy=False):
         # The browser performs the navigation and creates a self-contained MHTML snapshot.
         # No Python HTTP request is made to the destination website.
         try:
@@ -277,8 +301,13 @@ class DriveProxyApp:
                 self.log("Запускаю постоянную мобильную сессию Chromium…")
                 self.capture_session = ChromiumSession(browser, self.mobile_ua)
                 self.capture_browser = browser
-            self.log("Загружаю страницу в уже запущенном Chromium…")
-            captured = self.capture_session.capture(url)
+            if action is not None:
+                self.log("Передаю нажатие в открытый Chromium…")
+                self.capture_session.tap(action["x"], action["y"], action.get("scroll_y", 0))
+                captured = self.capture_session.capture()
+            else:
+                self.log("Загружаю страницу в уже запущенном Chromium…")
+                captured = self.capture_session.capture(url, load_lazy=load_lazy)
             title = captured.get("title") or "Сохранённая страница"
             final_url = captured.get("url") or url
             if captured.get("kind") == "text":
