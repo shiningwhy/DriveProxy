@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -228,20 +229,26 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                         AndroidView(
                                             factory = { viewContext ->
                                                 WebView(viewContext).apply {
-                                                    settings.javaScriptEnabled = true
-                                                    settings.domStorageEnabled = true
+                                                    settings.javaScriptEnabled = false
+                                                    settings.domStorageEnabled = false
+                                                    // The phone must never fetch page resources directly; all page data comes from Yandex Disk.
+                                                    settings.blockNetworkLoads = true
                                                     settings.allowFileAccess = false
                                                     settings.allowContentAccess = false
                                                     isVerticalScrollBarEnabled = true
                                                     settings.javaScriptCanOpenWindowsAutomatically = false
                                                     settings.safeBrowsingEnabled = true
-                                                    webViewClient = WebViewClient()
+                                                    webViewClient = object : WebViewClient() {
+                                                        override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean = true
+                                                    }
+                                                    // Avoid WebView's separate rendering surface escaping the Compose viewport.
+                                                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                                                 }
                                             },
                                             update = { view ->
                                                 if (view.tag != pageText) {
                                                     view.tag = pageText
-                                                    view.loadDataWithBaseURL(pageUrl, pageText, "text/html", "UTF-8", null)
+                                                    view.loadDataWithBaseURL(null, pageText, "text/html", "UTF-8", null)
                                                 }
                                             },
                                             modifier = Modifier.fillMaxSize()
