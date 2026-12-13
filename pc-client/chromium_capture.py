@@ -1,6 +1,5 @@
 import base64
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -11,28 +10,38 @@ import requests
 import websocket
 
 
-def capture_page(browser, url, user_agent):
-    """Capture a rendered Chromium page as a self-contained MHTML archive using CDP."""
-    profile = tempfile.mkdtemp(prefix="driveproxy-cdp-")
-    process = None
-    ws = None
-    try:
+class ChromiumSession:
+    """A reusable mobile Chromium instance controlled through DevTools Protocol."""
+
+    def __init__(self, browser, user_agent):
+        self.browser = browser
+        self.user_agent = user_agent
+        self.profile = tempfile.mkdtemp(prefix="driveproxy-cdp-")
+        self.process = None
+        self.ws = None
+        self.command_id = 0
+        self.events = []
+        self._start()
+
+    def _start(self):
         command = [
-            browser, "--headless=new", "--disable-gpu", "--no-first-run",
+            self.browser, "--headless=new", "--disable-gpu", "--no-first-run",
             "--no-default-browser-check", "--disable-extensions",
             "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage",
             "--hide-scrollbars", "--touch-events=enabled", "--force-device-scale-factor=2",
-            "--window-size=412,915", f"--user-agent={user_agent}",
-            f"--user-data-dir={profile}", "--remote-debugging-port=0",
+            "--window-size=412,915", f"--user-agent={self.user_agent}",
+            f"--user-data-dir={self.profile}", "--remote-debugging-port=0",
             "--remote-allow-origins=*",
         ]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   creationflags=flags)
-        active = Path(profile) / "DevToolsActivePort"
+        self.process = subprocess.Popen(
+            command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=flags
+        )
+        active = Path(self.profile) / "DevToolsActivePort"
         deadline = time.time() + 20
         port = None
-        while time.time() < deadline and process.poll() is None:
+        while time.time() < deadline and self.process.poll() is None:
             if active.exists():
                 lines = active.read_text(encoding="utf-8", errors="ignore").splitlines()
                 if lines:
@@ -41,77 +50,100 @@ def capture_page(browser, url, user_agent):
             time.sleep(0.1)
         if not port:
             raise RuntimeError("Chromium не открыл порт DevTools.")
-
         targets = requests.get(f"http://127.0.0.1:{port}/json/list", timeout=5).json()
         target = next((x for x in targets if x.get("type") == "page"), None)
         if not target:
             raise RuntimeError("Chromium не создал вкладку для захвата.")
-        ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=2,
-                                         suppress_origin=True, enable_multithread=True)
-        command_id = 0
-        events = []
-
-        def cdp(method, params=None, wait=10):
-            nonlocal command_id
-            command_id += 1
-            current = command_id
-            ws.send(json.dumps({"id": current, "method": method, "params": params or {}}))
-            end = time.time() + wait
-            while time.time() < end:
-                try:
-                    message = json.loads(ws.recv())
-                except websocket.WebSocketTimeoutException:
-                    continue
-                if "method" in message:
-                    events.append(message)
-                if message.get("id") == current:
-                    if "error" in message:
-                        raise RuntimeError(message["error"].get("message", method))
-                    return message.get("result", {})
-            raise TimeoutError(f"Тайм-аут CDP: {method}")
-
-        cdp("Page.enable")
-        cdp("Network.enable", {"maxTotalBufferSize": 100000000, "maxResourceBufferSize": 20000000})
-        cdp("Emulation.setDeviceMetricsOverride", {
+        self.ws = websocket.create_connection(
+            target["webSocketDebuggerUrl"], timeout=0.25,
+            suppress_origin=True, enable_multithread=True
+        )
+        self.cdp("Page.enable")
+        self.cdp("Network.enable", {
+            "maxTotalBufferSize": 100000000, "maxResourceBufferSize": 20000000
+        })
+        self.cdp("Emulation.setDeviceMetricsOverride", {
             "width": 412, "height": 915, "deviceScaleFactor": 2, "mobile": True
         })
-        cdp("Network.setUserAgentOverride", {
-            "userAgent": user_agent, "platform": "Android", "mobile": True
+        self.cdp("Network.setUserAgentOverride", {
+            "userAgent": self.user_agent, "platform": "Android", "mobile": True
         })
-        cdp("Page.navigate", {"url": url})
-        # Let the document and late-loading resources settle; this is a snapshot, not a live proxy.
-        end = time.time() + 18
+
+    def cdp(self, method, params=None, wait=10):
+        self.command_id += 1
+        current = self.command_id
+        self.ws.send(json.dumps({
+            "id": current, "method": method, "params": params or {}
+        }))
+        end = time.time() + wait
         while time.time() < end:
             try:
-                message = json.loads(ws.recv())
-                if "method" in message:
-                    events.append(message)
+                message = json.loads(self.ws.recv())
             except websocket.WebSocketTimeoutException:
-                pass
-            except websocket.WebSocketConnectionClosedException:
-                raise RuntimeError("Соединение с Chromium завершилось до снимка.")
-        frame_tree = cdp("Page.getFrameTree")
+                continue
+            if "method" in message:
+                self.events.append(message)
+            if message.get("id") == current:
+                if "error" in message:
+                    raise RuntimeError(message["error"].get("message", method))
+                return message.get("result", {})
+        raise TimeoutError(f"Тайм-аут CDP: {method}")
+
+    def capture(self, url):
+        self.events = []
+        started = time.monotonic()
+        self.cdp("Page.navigate", {"url": url})
+        # Wait for load and a short network-idle window instead of a fixed 18 seconds.
+        # A hard limit prevents analytics or long polling from holding the request forever.
+        deadline = time.monotonic() + 12
+        loaded = False
+        last_network_activity = time.monotonic()
+        while time.monotonic() < deadline:
+            try:
+                message = json.loads(self.ws.recv())
+            except websocket.WebSocketTimeoutException:
+                if loaded and time.monotonic() - last_network_activity >= 1.25:
+                    break
+                continue
+            if "method" not in message:
+                continue
+            method = message["method"]
+            if method.startswith("Network."):
+                last_network_activity = time.monotonic()
+            if method == "Page.loadEventFired":
+                loaded = True
+                last_network_activity = time.monotonic()
+            self.events.append(message)
+            if loaded and time.monotonic() - last_network_activity >= 1.25:
+                break
+
+        frame_tree = self.cdp("Page.getFrameTree")
         main_frame = frame_tree.get("frameTree", {}).get("frame", {})
         final_url = main_frame.get("url") or url
         main_frame_id = main_frame.get("id")
         main_document = next((
-            event for event in reversed(events)
+            event for event in reversed(self.events)
             if event.get("method") == "Network.responseReceived"
             and event.get("params", {}).get("type") == "Document"
             and event.get("params", {}).get("frameId") == main_frame_id
         ), None)
         title = ""
         try:
-            title = cdp("Runtime.evaluate", {"expression": "document.title", "returnByValue": True}) \
-                .get("result", {}).get("value", "")
+            title = self.cdp(
+                "Runtime.evaluate",
+                {"expression": "document.title", "returnByValue": True}
+            ).get("result", {}).get("value", "")
         except Exception:
             pass
+
         if main_document:
             response_info = main_document.get("params", {}).get("response", {})
             mime = (response_info.get("mimeType") or "").lower()
-            if mime.startswith(("text/plain", "application/json", "application/xml", "text/xml",
-                                "application/javascript", "text/csv")):
-                body_result = cdp("Network.getResponseBody", {
+            if mime.startswith((
+                "text/plain", "application/json", "application/xml", "text/xml",
+                "application/javascript", "text/csv"
+            )):
+                body_result = self.cdp("Network.getResponseBody", {
                     "requestId": main_document["params"]["requestId"]
                 }, wait=20)
                 body = body_result.get("body", "")
@@ -121,8 +153,10 @@ def capture_page(browser, url, user_agent):
                     "content_type": response_info.get("mimeType", "text/plain"),
                     "status_code": response_info.get("status", 200),
                     "url": final_url, "title": title,
+                    "elapsed": round(time.monotonic() - started, 2),
                 }
-        snapshot = cdp("Page.captureSnapshot", {"format": "mhtml"}, wait=35)
+
+        snapshot = self.cdp("Page.captureSnapshot", {"format": "mhtml"}, wait=35)
         archive = snapshot.get("data", "")
         if not isinstance(archive, str):
             raise RuntimeError(
@@ -137,24 +171,40 @@ def capture_page(browser, url, user_agent):
             or "from: <saved by blink>" in header_probe
         )
         has_multipart = "boundary=" in header_probe or "content-location:" in header_probe
-        if len(archive.encode("utf-8")) < 256 or not (has_mime_header and has_multipart):
+        archive_bytes = archive.encode("utf-8")
+        if len(archive_bytes) < 256 or not (has_mime_header and has_multipart):
             preview = repr(archive[:350])
             raise RuntimeError(
                 "Chromium вернул ответ, который не похож на MHTML "
-                f"(размер: {len(archive.encode('utf-8'))} байт; начало: {preview})."
+                f"(размер: {len(archive_bytes)} байт; начало: {preview})."
             )
-        return {"kind": "archive", "archive": archive.encode("utf-8"),
-                "url": final_url, "title": title}
-    finally:
-        if ws:
+        return {
+            "kind": "archive", "archive": archive_bytes,
+            "url": final_url, "title": title,
+            "elapsed": round(time.monotonic() - started, 2),
+        }
+
+    def close(self):
+        if self.ws:
             try:
-                ws.close()
+                self.ws.close()
             except Exception:
                 pass
-        if process and process.poll() is None:
-            process.terminate()
+            self.ws = None
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
             try:
-                process.wait(timeout=5)
+                self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                process.kill()
-        shutil.rmtree(profile, ignore_errors=True)
+                self.process.kill()
+        self.process = None
+        shutil.rmtree(self.profile, ignore_errors=True)
+
+
+def capture_page(browser, url, user_agent):
+    """Compatibility helper for one-off captures."""
+    session = ChromiumSession(browser, user_agent)
+    try:
+        return session.capture(url)
+    finally:
+        session.close()
