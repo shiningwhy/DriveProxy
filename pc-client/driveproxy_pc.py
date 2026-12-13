@@ -208,21 +208,12 @@ class DriveProxyApp:
                 content_type = "text/html; charset=utf-8"
                 self.log(f"Страница получена непосредственно Chromium ({len(raw)} байт); requests для HTML не использовался.")
             else:
-                # Fallback is retained for direct text files/downloads when Chromium
-                # does not produce an HTML document. It is not used to replace a
-                # successful browser capture.
-                self.log("Chromium не вернул HTML; пробую прямую загрузку как резервный вариант.")
-                page = self.session.get(
-                    url,
-                    headers={"Accept": "text/html,application/xhtml+xml,application/json,text/plain,*/*"},
-                    timeout=45,
-                    allow_redirects=True,
+                # Never replace a failed browser capture with requests: that would
+                # bypass a browser-only VPN/proxy and send a different response.
+                raise RuntimeError(
+                    "Chromium не вернул HTML. Прямой запрос через Python отключён, "
+                    "чтобы не обходить VPN/прокси браузера."
                 )
-                page.raise_for_status()
-                final_url = page.url
-                status_code = page.status_code
-                content_type = page.headers.get("Content-Type", "application/octet-stream")
-                raw = page.content
 
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ValueError("Ответ слишком большой (лимит 20 МБ).")
@@ -278,8 +269,25 @@ class DriveProxyApp:
             self.log(f"Ответ отправлен на телефон: {filename} ({len(raw)} байт; {content_type}).")
             self.set_status("Ответ отправлен на Яндекс Диск")
         except Exception as exc:
-            self.log(f"Не удалось вернуть содержимое на телефон: {exc}")
-            self.set_status("Не удалось получить ответ")
+            error_text = f"Drive Proxy: Chromium не смог получить страницу.\\n\\n{exc}"
+            self.log(f"Не удалось получить страницу в Chromium: {exc}")
+            try:
+                error_payload = {
+                    "id": request_id,
+                    "url": url,
+                    "filename": "driveproxy-error.txt",
+                    "status_code": 0,
+                    "content_type": "text/plain; charset=utf-8",
+                    "created_at": int(time.time() * 1000),
+                    "size": len(error_text.encode("utf-8")),
+                    "text": error_text,
+                }
+                self.upload_response(request_id, error_payload)
+                self.log("Диагностика ошибки отправлена на телефон.")
+                self.set_status("Chromium не смог получить страницу")
+            except Exception as upload_exc:
+                self.log(f"Не удалось отправить диагностику на телефон: {upload_exc}")
+                self.set_status("Ошибка Chromium и отправки ответа")
 
     def find_browser(self):
         candidates = [
