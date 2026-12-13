@@ -23,7 +23,13 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
@@ -119,17 +125,14 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
         tab = 0
     }
 
-    suspend fun checkPending(manual: Boolean) {
-        if (!connected || pendingId.isBlank()) {
-            if (manual) status = "Нет ожидающего запроса"
-            return
-        }
+    suspend fun checkPending() {
+        if (!connected || pendingId.isBlank()) return
         try {
             val response = YandexDisk.findResponse(context, prefs.token, nickname.trim(), pendingId)
             if (response != null) acceptResponse(response)
-            else if (manual) status = "Ответ пока не готов · код ${pendingId}"
+            
         } catch (e: Exception) {
-            if (manual) status = "Ошибка получения ответа: ${e.message}"
+            status = "Ошибка получения ответа: ${e.message}"
         }
     }
 
@@ -152,7 +155,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
     LaunchedEffect(pendingId, connected, nickname) {
         while (pendingId.isNotBlank() && connected) {
             delay(750)
-            checkPending(false)
+            checkPending()
         }
     }
 
@@ -160,10 +163,26 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
         Scaffold(
             topBar = { TopAppBar(title = { Text("Drive Proxy") }) },
             bottomBar = {
-                NavigationBar(modifier = Modifier.height(58.dp)) {
-                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Language, null, modifier = Modifier.size(22.dp)) }, label = null)
-                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Flag, "Избранное", modifier = Modifier.size(22.dp)) }, label = null)
-                    NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Settings, null, modifier = Modifier.size(22.dp)) }, label = null)
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(Icons.Default.Language, Icons.Default.Bookmark, Icons.Default.Settings).forEachIndexed { index, image ->
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxHeight().clickable { tab = index },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier.size(48.dp)
+                                    .then(if (tab == index) Modifier.background(MaterialTheme.colorScheme.secondaryContainer, CircleShape) else Modifier),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(image, contentDescription = listOf("Браузер", "Избранное", "Настройки")[index],
+                                    modifier = Modifier.size(24.dp),
+                                    tint = if (tab == index) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             }
         ) { padding ->
@@ -186,7 +205,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                     } else status = "Этот адрес уже в избранном"
                                 },
                                 modifier = Modifier.size(38.dp)
-                            ) { Icon(Icons.Default.Flag, "Добавить в избранное", tint = MaterialTheme.colorScheme.primary) }
+                            ) { Icon(Icons.Default.Bookmark, "Добавить в избранное", tint = MaterialTheme.colorScheme.primary) }
                             OutlinedTextField(
                                 value = url, onValueChange = { url = it },
                                 placeholder = { Text("Адрес или поиск", maxLines = 1) },
@@ -395,13 +414,25 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                     }
                 }
                 1 -> Column(
-                    Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Избранные адреса", style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(favoriteTitle, { favoriteTitle = it }, label = { Text("Название") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(favoriteUrl, { favoriteUrl = it }, label = { Text("URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Button(
+                    Text("Избранное", style = MaterialTheme.typography.titleLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = favoriteTitle, onValueChange = { favoriteTitle = it },
+                            placeholder = { Text("Название") }, singleLine = true,
+                            modifier = Modifier.weight(0.85f),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                        )
+                        OutlinedTextField(
+                            value = favoriteUrl, onValueChange = { favoriteUrl = it },
+                            placeholder = { Text("URL") }, singleLine = true,
+                            modifier = Modifier.weight(1.15f),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                        )
+                    }
+                    FilledTonalButton(
                         enabled = favoriteUrl.isNotBlank(),
                         onClick = {
                             runCatching { toRequestUrl(favoriteUrl) }.onSuccess { normalized ->
@@ -413,56 +444,72 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Добавить адрес") }
-                    HorizontalDivider()
-                    if (favorites.isEmpty()) Text("Здесь будут храниться страницы и три ссылки для обновления подписок.")
+                    if (favorites.isEmpty()) {
+                        Text("Здесь будут храниться страницы и ссылки для обновления подписок.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     favorites.forEachIndexed { index, favorite ->
-                        var dragDistance by remember(index, favorites) { mutableFloatStateOf(0f) }
-                        Card(Modifier.fillMaxWidth().pointerInput(index, favorites) {
-                            detectDragGesturesAfterLongPress(
-                                onDragEnd = { dragDistance = 0f },
-                                onDragCancel = { dragDistance = 0f },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    dragDistance += amount.y
-                                    val threshold = 48.dp.toPx()
-                                    if (dragDistance > threshold && index < favorites.lastIndex) {
-                                        val next = favorites.toMutableList()
-                                        val item = next.removeAt(index); next.add(index + 1, item)
-                                        persistFavorites(next); dragDistance = 0f
-                                    } else if (dragDistance < -threshold && index > 0) {
-                                        val next = favorites.toMutableList()
-                                        val item = next.removeAt(index); next.add(index - 1, item)
-                                        persistFavorites(next); dragDistance = 0f
-                                    }
-                                }
-                            )
-                        }) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(favorite.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                    IconButton(onClick = { renameIndex = index; renameTitle = favorite.title }) {
-                                        Icon(Icons.Default.Edit, "Переименовать")
-                                    }
-                                }
-                                Text(favorite.url, style = MaterialTheme.typography.bodySmall)
-                                Text("Удерживай и перетаскивай для сортировки", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        enabled = active && connected && !busy,
-                                        onClick = {
-                                            busy = true
-                                            scope.launch {
-                                                sendUrl(favorite.url, nickname, prefs, onSent = { id, normalized ->
-                                                    pendingId = id; prefs.pendingRequestId = id; url = normalized; sentCount = prefs.sentCount
-                                                    status = "Быстрый запрос отправлен · ожидаю ответ…"; tab = 0
-                                                }, onError = { status = it })
-                                                busy = false
+                        var dragOffset by remember(index, favorites) { mutableFloatStateOf(0f) }
+                        Card(
+                            modifier = Modifier.fillMaxWidth().graphicsLayer {
+                                translationY = dragOffset
+                                shadowElevation = if (dragOffset != 0f) 12.dp.toPx() else 0f
+                            },
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.DragHandle, contentDescription = "Перетащить",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 5.dp).pointerInput(index, favorites) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragEnd = { dragOffset = 0f },
+                                            onDragCancel = { dragOffset = 0f },
+                                            onDrag = { change, amount ->
+                                                change.consume()
+                                                dragOffset += amount.y
+                                                val threshold = 52.dp.toPx()
+                                                if (dragOffset > threshold && index < favorites.lastIndex) {
+                                                    val next = favorites.toMutableList()
+                                                    val item = next.removeAt(index); next.add(index + 1, item)
+                                                    persistFavorites(next); dragOffset = 0f
+                                                } else if (dragOffset < -threshold && index > 0) {
+                                                    val next = favorites.toMutableList()
+                                                    val item = next.removeAt(index); next.add(index - 1, item)
+                                                    persistFavorites(next); dragOffset = 0f
+                                                }
                                             }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Отправить") }
-                                    OutlinedButton(onClick = { persistFavorites(favorites.filterNot { it.url == favorite.url }) }) { Text("Удалить") }
+                                        )
+                                    }
+                                )
+                                Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
+                                    Text(favorite.title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                                    Text(favorite.url, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
+                                IconButton(onClick = { renameIndex = index; renameTitle = favorite.title }, modifier = Modifier.size(38.dp)) {
+                                    Icon(Icons.Default.Edit, "Переименовать", modifier = Modifier.size(19.dp))
+                                }
+                                IconButton(
+                                    enabled = active && connected && !busy,
+                                    onClick = {
+                                        busy = true
+                                        scope.launch {
+                                            sendUrl(favorite.url, nickname, prefs, onSent = { id, normalized ->
+                                                pendingId = id; prefs.pendingRequestId = id; url = normalized; sentCount = prefs.sentCount
+                                                status = "Быстрый запрос отправлен · ожидаю ответ…"; tab = 0
+                                            }, onError = { status = it })
+                                            busy = false
+                                        }
+                                    },
+                                    modifier = Modifier.size(38.dp)
+                                ) { Icon(Icons.Default.Send, "Открыть на ПК", modifier = Modifier.size(19.dp)) }
+                                IconButton(
+                                    onClick = { persistFavorites(favorites.filterNot { it.url == favorite.url }) },
+                                    modifier = Modifier.size(38.dp)
+                                ) { Icon(Icons.Default.Delete, "Удалить", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
@@ -516,11 +563,6 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                     Text(if (connected) "Яндекс Диск подключён" else "Нет авторизации")
                     Text("Отправлено запросов: $sentCount")
                     if (pendingId.isNotBlank()) Text("Ожидающий код: $pendingId")
-                    OutlinedButton(enabled = connected && pendingId.isNotBlank() && !busy, onClick = {
-                        busy = true
-                        scope.launch { checkPending(true); busy = false }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Проверить ответ вручную") }
-                    Text("Ручная проверка — аварийный вариант. Обычно ответы загружаются автоматически примерно раз в 0,75 секунды.", style = MaterialTheme.typography.bodySmall)
                     Text(status, style = MaterialTheme.typography.bodySmall)
                 }
             }
