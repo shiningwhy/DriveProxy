@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -179,6 +180,22 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                 },
                                 modifier = Modifier.weight(1f)
                             ) { Text(if (busy) "Отправка…" else "Открыть на ПК") }
+                            IconButton(
+                                enabled = active && connected && !busy && url.isNotBlank(),
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        sendUrl(url, nickname, prefs, onSent = { id, normalized ->
+                                            pendingId = id
+                                            prefs.pendingRequestId = id
+                                            sentCount = prefs.sentCount
+                                            url = normalized
+                                            status = "Повторный запрос отправлен · ожидаю обновлённую страницу…"
+                                        }, onError = { status = it })
+                                        busy = false
+                                    }
+                                }
+                            ) { Icon(Icons.Default.Refresh, contentDescription = "Обновить страницу") }
                             OutlinedButton(
                                 enabled = url.isNotBlank(),
                                 onClick = {
@@ -202,11 +219,13 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                     AndroidView(
                                         factory = { viewContext ->
                                             WebView(viewContext).apply {
-                                                settings.javaScriptEnabled = false
-                                                settings.domStorageEnabled = false
+                                                settings.javaScriptEnabled = true
+                                                settings.domStorageEnabled = true
                                                 settings.allowFileAccess = false
                                                 settings.allowContentAccess = false
                                                 isVerticalScrollBarEnabled = true
+                                                settings.javaScriptCanOpenWindowsAutomatically = false
+                                                settings.safeBrowsingEnabled = true
                                                 webViewClient = WebViewClient()
                                             }
                                         },
