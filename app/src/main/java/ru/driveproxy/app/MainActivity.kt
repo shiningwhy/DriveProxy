@@ -140,7 +140,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
 
     LaunchedEffect(pendingId, connected, nickname) {
         while (pendingId.isNotBlank() && connected) {
-            delay(2000)
+            delay(750)
             checkPending(false)
         }
     }
@@ -211,7 +211,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                             ) { Text("☆") }
                         }
                         if (pendingId.isNotBlank()) {
-                            Text("Ожидание ответа… проверка каждые 2 секунды", style = MaterialTheme.typography.bodySmall)
+                            Text("Ожидание ответа… проверка примерно каждые 0,75 секунды", style = MaterialTheme.typography.bodySmall)
                         }
                         if (pageText.isNotEmpty()) {
                             Text(pageTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1)
@@ -379,7 +379,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                         busy = true
                         scope.launch { checkPending(true); busy = false }
                     }, modifier = Modifier.fillMaxWidth()) { Text("Проверить ответ вручную") }
-                    Text("Ручная проверка — аварийный вариант. Обычно ответы загружаются автоматически раз в 2 секунды.", style = MaterialTheme.typography.bodySmall)
+                    Text("Ручная проверка — аварийный вариант. Обычно ответы загружаются автоматически примерно раз в 0,75 секунды.", style = MaterialTheme.typography.bodySmall)
                     Text(status, style = MaterialTheme.typography.bodySmall)
                 }
             }
