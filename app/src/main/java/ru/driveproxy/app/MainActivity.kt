@@ -1,14 +1,19 @@
 package ru.driveproxy.app
 
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
@@ -59,9 +64,26 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
     var status by remember { mutableStateOf(if (connected) "Яндекс Диск авторизован" else "Требуется авторизация") }
     var sentCount by remember { mutableIntStateOf(prefs.sentCount) }
     var code by remember { mutableStateOf("") }
-    var pageHtml by remember { mutableStateOf("") }
+    var pageText by remember { mutableStateOf("") }
+    var pageContentType by remember { mutableStateOf("") }
+    var pageFilename by remember { mutableStateOf("response.txt") }
     var pageTitle by remember { mutableStateOf("") }
     var pageUrl by remember { mutableStateOf("") }
+    val saveTextLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    output.write(pageText.toByteArray(Charsets.UTF_8))
+                } ?: error("Не удалось открыть файл для записи")
+            }.onSuccess {
+                status = "Файл сохранён: $pageFilename"
+            }.onFailure {
+                status = "Ошибка сохранения файла: ${it.message}"
+            }
+        }
+    }
 
     LaunchedEffect(incomingSharedUrl) {
         if (incomingSharedUrl.isNotBlank()) {
@@ -177,8 +199,10 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                     if (response == null) {
                                         status = "Новых ответов пока нет"
                                     } else {
-                                        pageHtml = response.html
-                                        pageTitle = response.url
+                                        pageText = response.text
+                                        pageContentType = response.contentType
+                                        pageFilename = response.filename.ifBlank { "response.txt" }
+                                        pageTitle = response.filename
                                         pageUrl = response.url
                                         prefs.lastResponseAt = response.createdAt
                                         status = "Получен ответ от ПК: ${response.id} · HTTP ${response.statusCode}"
@@ -191,25 +215,62 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(if (busy) "Получение…" else "Получить ответ от ПК") }
 
-                if (pageHtml.isNotBlank()) {
+                if (pageText.isNotBlank()) {
                     Text(pageTitle, style = MaterialTheme.typography.titleMedium)
                     Text(pageUrl, style = MaterialTheme.typography.bodySmall)
-                    AndroidView(
-                        factory = { viewContext ->
-                            WebView(viewContext).apply {
-                                settings.javaScriptEnabled = false
-                                settings.domStorageEnabled = false
-                                webViewClient = WebViewClient()
+                    if (pageContentType.contains("html", ignoreCase = true)) {
+                        AndroidView(
+                            factory = { viewContext ->
+                                WebView(viewContext).apply {
+                                    settings.javaScriptEnabled = false
+                                    settings.domStorageEnabled = false
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    webViewClient = WebViewClient()
+                                }
+                            },
+                            update = {
+                                if (it.tag != pageText) {
+                                    it.tag = pageText
+                                    it.loadDataWithBaseURL(pageUrl, pageText, "text/html", "UTF-8", null)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(420.dp)
+                        )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText(pageFilename, pageText))
+                                    status = "Скопировано всё содержимое: ${pageText.length} символов"
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Скопировать всё") }
+                            OutlinedButton(
+                                onClick = { saveTextLauncher.launch(pageFilename) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Скачать TXT") }
+                        }
+                        Card(Modifier.fillMaxWidth()) {
+                            SelectionContainer {
+                                Text(
+                                    text = pageText,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 180.dp, max = 520.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
-                        },
-                        update = {
-                            if (it.tag != pageHtml) {
-                                it.tag = pageHtml
-                                it.loadDataWithBaseURL(pageUrl, pageHtml, "text/html", "UTF-8", null)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(420.dp)
-                    )
+                        }
+                        Text(
+                            "${pageText.length} символов · $pageContentType",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 Row(
