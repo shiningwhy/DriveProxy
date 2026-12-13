@@ -269,28 +269,45 @@ class DriveProxyApp:
             )
             self.log("Запускаю Chromium с DevTools Protocol для сохранения страницы и ресурсов…")
             captured = capture_page(browser, url, mobile_ua)
-            archive = captured["archive"]
-            if not archive or len(archive) > MAX_RESPONSE_BYTES:
-                raise ValueError("Архив страницы пуст или превышает лимит 20 МБ.")
-            archive_name = f"{request_id}.mhtml"
-            archive_path = f"app:/DriveProxy/driveproxy/responses/{archive_name}"
             title = captured.get("title") or "Сохранённая страница"
-            result = {
-                "id": request_id,
-                "url": captured.get("url") or url,
-                "filename": archive_name,
-                "title": title,
-                "status_code": 200,
-                "content_type": "application/x-mimearchive",
-                "archive_path": archive_path,
-                "archive_size": len(archive),
-                "created_at": int(time.time() * 1000),
-                "text": "",
-            }
-            self.upload_response(request_id, result, archive_bytes=archive)
-            self.cleanup_old_responses(keep=2)
-            self.log(f"Архив Chromium отправлен на телефон: {len(archive)} байт (HTML и связанные ресурсы).")
-            self.set_status("Архив страницы отправлен на Яндекс Диск")
+            final_url = captured.get("url") or url
+            if captured.get("kind") == "text":
+                raw = captured.get("text", "").encode("utf-8")
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Текстовый ответ превышает лимит 20 МБ.")
+                mime = captured.get("content_type") or "text/plain"
+                extension = ".json" if "json" in mime else ".txt"
+                filename = os.path.basename(urllib.parse.urlparse(final_url).path) or ("response" + extension)
+                if not os.path.splitext(filename)[1]:
+                    filename += extension
+                result = {
+                    "id": request_id, "url": final_url, "filename": filename,
+                    "title": title, "status_code": int(captured.get("status_code", 200)),
+                    "content_type": mime + "; charset=utf-8",
+                    "created_at": int(time.time() * 1000),
+                    "size": len(raw), "text": captured.get("text", ""),
+                }
+                self.upload_response(request_id, result)
+                self.cleanup_old_responses(keep=2)
+                self.log(f"Текстовый ответ Chromium отправлен на телефон: {len(raw)} байт ({mime}).")
+                self.set_status("Текстовый ответ отправлен на Яндекс Диск")
+            else:
+                archive = captured["archive"]
+                if not archive or len(archive) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Архив страницы пуст или превышает лимит 20 МБ.")
+                archive_name = f"{request_id}.mhtml"
+                archive_path = f"app:/DriveProxy/driveproxy/responses/{archive_name}"
+                result = {
+                    "id": request_id, "url": final_url, "filename": archive_name,
+                    "title": title, "status_code": 200,
+                    "content_type": "application/x-mimearchive",
+                    "archive_path": archive_path, "archive_size": len(archive),
+                    "created_at": int(time.time() * 1000), "text": "",
+                }
+                self.upload_response(request_id, result, archive_bytes=archive)
+                self.cleanup_old_responses(keep=2)
+                self.log(f"Архив Chromium отправлен на телефон: {len(archive)} байт (HTML и связанные ресурсы).")
+                self.set_status("Архив страницы отправлен на Яндекс Диск")
         except Exception as exc:
             error_text = f"Drive Proxy: Chromium не смог сохранить страницу.\\n\\n{exc}"
             self.log(f"Не удалось сохранить страницу в Chromium: {exc}")
@@ -407,7 +424,16 @@ class DriveProxyApp:
         items = response.json().get("_embedded", {}).get("items", [])
         files = [item for item in items if item.get("type") == "file" and item.get("name", "").lower().endswith((".json", ".mhtml"))]
         files.sort(key=lambda item: item.get("modified", ""), reverse=True)
-        for item in files[keep:]:
+        newest_ids = []
+        for item in files:
+            request_id = os.path.splitext(item.get("name", ""))[0]
+            if request_id not in newest_ids:
+                newest_ids.append(request_id)
+        keep_ids = set(newest_ids[:keep])
+        for item in files:
+            request_id = os.path.splitext(item.get("name", ""))[0]
+            if request_id in keep_ids:
+                continue
             path = item.get("path")
             if not path:
                 continue
