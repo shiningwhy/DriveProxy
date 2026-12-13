@@ -93,6 +93,11 @@ class ChromiumSession:
                 return message.get("result", {})
         raise TimeoutError(f"Тайм-аут CDP: {method}")
 
+    def reload(self):
+        """Reload the currently open remote page without creating a new URL navigation request."""
+        self.cdp("Page.reload", {"ignoreCache": False})
+        self._wait_for_network_quiet(timeout=12.0, quiet=1.0)
+
     def tap(self, x, y, scroll_y=0):
         """Replay a tap against the live remote page at mobile viewport coordinates."""
         self.cdp("Runtime.evaluate", {
