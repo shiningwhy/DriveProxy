@@ -18,7 +18,7 @@ import requests
 
 API = "https://cloud-api.yandex.net/v1/disk"
 REDIRECT = "https://oauth.yandex.ru/verification_code"
-POLL_SECONDS = 2
+POLL_SECONDS = 0.75
 MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 
 
@@ -137,7 +137,7 @@ class DriveProxyApp:
             self.running = True
             self.toggle.configure(text="Остановить")
             self.set_status("Ожидание запросов…")
-            self.log("Запущен опрос папки раз в 2 секунды.")
+            self.log("Запущен частый опрос папки — примерно 0,75 секунды.")
             self.worker = threading.Thread(target=self.poll_loop, daemon=True)
             self.worker.start()
 
@@ -337,7 +337,7 @@ class DriveProxyApp:
                 "--window-size=412,915",
                 f"--user-agent={mobile_ua}",
                 f"--user-data-dir={profile}",
-                "--virtual-time-budget=15000",
+                "--virtual-time-budget=30000",
                 "--dump-dom",
                 url,
             ]
