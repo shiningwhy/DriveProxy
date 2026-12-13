@@ -56,6 +56,7 @@ class DriveProxyApp:
         self.session = requests.Session()
         self.capture_session = None
         self.capture_browser = None
+        self.capture_last_url = ""
         self.mobile_ua = (
             "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -324,9 +325,13 @@ class DriveProxyApp:
                 self.capture_session = ChromiumSession(browser, self.mobile_ua)
                 self.capture_browser = browser
             if action is not None and action.get("type") == "reload":
-                self.log("Перезагружаю текущую вкладку Chromium…")
-                self.capture_session.reload()
-                captured = self.capture_session.capture()
+                if self.capture_last_url == url:
+                    self.log("Перезагружаю текущую вкладку Chromium…")
+                    self.capture_session.reload()
+                    captured = self.capture_session.capture()
+                else:
+                    self.log("Восстанавливаю страницу в Chromium и загружаю её заново…")
+                    captured = self.capture_session.capture(url, load_lazy=True)
             elif action is not None:
                 self.log("Передаю нажатие в открытый Chromium…")
                 self.capture_session.tap(action["x"], action["y"], action.get("scroll_y", 0))
@@ -336,6 +341,7 @@ class DriveProxyApp:
                 captured = self.capture_session.capture(url, load_lazy=load_lazy)
             title = captured.get("title") or "Сохранённая страница"
             final_url = captured.get("url") or url
+            self.capture_last_url = final_url
             if captured.get("kind") == "text":
                 raw = captured.get("text", "").encode("utf-8")
                 if len(raw) > MAX_RESPONSE_BYTES:
