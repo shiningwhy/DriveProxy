@@ -38,6 +38,7 @@ class DriveProxyApp:
         self.seen = set()
         self.started_at = int(time.time())
         self.session = requests.Session()
+        self.root.bind_all("<Control-KeyPress>", self._layout_independent_shortcuts, add="+")
 
         frame = ttk.Frame(root, padding=16)
         frame.pack(fill="both", expand=True)
@@ -61,6 +62,69 @@ class DriveProxyApp:
         self.log_box.pack(fill="both", expand=True, pady=(4, 0))
         self.log("Клиент готов. Укажи Client ID, затем авторизуй Яндекс Диск.")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _layout_independent_shortcuts(self, event):
+        """Handle Ctrl shortcuts by physical Windows key code, not layout-dependent symbols."""
+        widget = event.widget
+        widget_class = widget.winfo_class()
+        if widget_class not in ("Entry", "TEntry", "Text"):
+            return
+
+        # Windows virtual-key codes remain the same when the keyboard switches to Russian.
+        key = {65: "a", 67: "c", 86: "v", 88: "x"}.get(event.keycode)
+        if key is None:
+            # Fallback for Tk builds that expose a layout-specific keysym.
+            key = str(event.keysym).lower()
+            key = {
+                "ф": "a", "с": "c", "м": "v", "ч": "x",
+                "a": "a", "c": "c", "v": "v", "x": "x",
+            }.get(key)
+        if key is None:
+            return
+
+        try:
+            if key == "a":
+                if widget_class in ("Entry", "TEntry"):
+                    widget.selection_range(0, "end")
+                    widget.icursor("end")
+                else:
+                    widget.tag_add("sel", "1.0", "end-1c")
+                return "break"
+
+            if key == "c":
+                selected = widget.selection_get()
+                self.root.clipboard_clear()
+                self.root.clipboard_append(selected)
+                return "break"
+
+            if key == "x":
+                if str(widget.cget("state")) == "disabled":
+                    return "break"
+                selected = widget.selection_get()
+                self.root.clipboard_clear()
+                self.root.clipboard_append(selected)
+                if widget_class in ("Entry", "TEntry"):
+                    widget.delete("sel.first", "sel.last")
+                else:
+                    widget.delete("sel.first", "sel.last")
+                return "break"
+
+            if key == "v":
+                if str(widget.cget("state")) in ("disabled", "readonly"):
+                    return "break"
+                pasted = self.root.clipboard_get()
+                if widget_class in ("Entry", "TEntry"):
+                    if widget.selection_present():
+                        widget.delete("sel.first", "sel.last")
+                    widget.insert("insert", pasted)
+                else:
+                    if widget.tag_ranges("sel"):
+                        widget.delete("sel.first", "sel.last")
+                    widget.insert("insert", pasted)
+                return "break"
+        except tk.TclError:
+            # No selection, empty clipboard, or a read-only widget.
+            return "break"
 
     def log(self, text):
         stamp = time.strftime("%H:%M:%S")
