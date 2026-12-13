@@ -99,6 +99,7 @@ object YandexOAuth {
 object YandexDisk {
     private const val API = "https://cloud-api.yandex.net/v1/disk"
     private val emptyBody = ByteArray(0).toRequestBody("application/octet-stream".toMediaType())
+    private val readyFolders = mutableSetOf<String>()
 
     suspend fun uploadRequest(token: String, nickname: String, id: String, json: String) = withContext(Dispatchers.IO) {
         require(token.isNotBlank()) { "Нет OAuth-токена" }
@@ -175,13 +176,18 @@ object YandexDisk {
     }
 
     private fun ensureFolder(token: String, path: String) {
+        synchronized(readyFolders) {
+            if (path in readyFolders) return
+        }
         val request = Request.Builder().url("$API/resources?path=${enc(path)}")
             .header("Authorization", "OAuth $token").put(emptyBody).build()
         http.newCall(request).execute().use { response ->
-            if (response.isSuccessful || response.code == 409) return
-            val body = response.body?.string().orEmpty()
-            error(parseError(body, "Не удалось создать папку $path (${response.code})"))
+            if (!response.isSuccessful && response.code != 409) {
+                val body = response.body?.string().orEmpty()
+                error(parseError(body, "Не удалось создать папку $path (${response.code})"))
+            }
         }
+        synchronized(readyFolders) { readyFolders.add(path) }
     }
 
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
