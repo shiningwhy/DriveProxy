@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -216,22 +217,36 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                             Text(pageUrl, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                             if (pageContentType.contains("html", ignoreCase = true)) {
                                 key(pageText.hashCode()) {
-                                    AndroidView(
-                                        factory = { viewContext ->
-                                            WebView(viewContext).apply {
-                                                settings.javaScriptEnabled = true
-                                                settings.domStorageEnabled = true
-                                                settings.allowFileAccess = false
-                                                settings.allowContentAccess = false
-                                                isVerticalScrollBarEnabled = true
-                                                settings.javaScriptCanOpenWindowsAutomatically = false
-                                                settings.safeBrowsingEnabled = true
-                                                webViewClient = WebViewClient()
-                                            }
-                                        },
-                                        update = { view -> if (view.tag != pageText) { view.tag = pageText; view.loadDataWithBaseURL(pageUrl, pageText, "text/html", "UTF-8", null) } },
-                                        modifier = Modifier.fillMaxWidth().weight(1f)
-                                    )
+                                    // Keep the native WebView strictly inside the content area.
+                                    // The URL field and action buttons remain outside this clipped viewport.
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .clipToBounds()
+                                    ) {
+                                        AndroidView(
+                                            factory = { viewContext ->
+                                                WebView(viewContext).apply {
+                                                    settings.javaScriptEnabled = true
+                                                    settings.domStorageEnabled = true
+                                                    settings.allowFileAccess = false
+                                                    settings.allowContentAccess = false
+                                                    isVerticalScrollBarEnabled = true
+                                                    settings.javaScriptCanOpenWindowsAutomatically = false
+                                                    settings.safeBrowsingEnabled = true
+                                                    webViewClient = WebViewClient()
+                                                }
+                                            },
+                                            update = { view ->
+                                                if (view.tag != pageText) {
+                                                    view.tag = pageText
+                                                    view.loadDataWithBaseURL(pageUrl, pageText, "text/html", "UTF-8", null)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
                                 }
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
