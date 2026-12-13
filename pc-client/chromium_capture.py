@@ -93,15 +93,53 @@ class ChromiumSession:
                 return message.get("result", {})
         raise TimeoutError(f"Тайм-аут CDP: {method}")
 
-    def capture(self, url):
+    def tap(self, x, y, scroll_y=0):
+        """Replay a tap against the live remote page at mobile viewport coordinates."""
+        self.cdp("Runtime.evaluate", {
+            "expression": f"window.scrollTo(0, {max(0, float(scroll_y))})"
+        })
+        self.cdp("Input.dispatchMouseEvent", {
+            "type": "mousePressed", "x": float(x), "y": float(y),
+            "button": "left", "clickCount": 1
+        })
+        self.cdp("Input.dispatchMouseEvent", {
+            "type": "mouseReleased", "x": float(x), "y": float(y),
+            "button": "left", "clickCount": 1
+        })
+
+    def _load_lazy_content(self):
+        expression = """(async () => {
+          const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+          let previousHeight = 0;
+          for (let i = 0; i < 16; i++) {
+            const height = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+            if (i > 1 && height <= previousHeight && window.scrollY + window.innerHeight >= height) break;
+            previousHeight = height;
+            window.scrollTo(0, Math.min(window.scrollY + Math.max(window.innerHeight * 0.82, 500), height));
+            await wait(260);
+          }
+          window.scrollTo(0, 0);
+          await wait(450);
+          return true;
+        })()"""
+        try:
+            self.cdp("Runtime.evaluate", {
+                "expression": expression, "awaitPromise": True,
+                "returnByValue": True, "userGesture": True
+            }, wait=15)
+        except Exception:
+            pass
+
+    def capture(self, url=None, load_lazy=False):
         self.events = []
         started = time.monotonic()
-        self.cdp("Page.navigate", {"url": url})
+        if url:
+            self.cdp("Page.navigate", {"url": url})
         # Wait for load and a short network-idle window instead of a fixed 18 seconds.
         # A hard limit prevents analytics or long polling from holding the request forever.
         deadline = time.monotonic() + 12
         # The load event may have arrived while waiting for Page.navigate's response.
-        loaded = any(event.get("method") == "Page.loadEventFired" for event in self.events)
+        loaded = (not url) or any(event.get("method") == "Page.loadEventFired" for event in self.events)
         last_network_activity = time.monotonic()
         while time.monotonic() < deadline:
             try:
@@ -121,6 +159,9 @@ class ChromiumSession:
             self.events.append(message)
             if loaded and time.monotonic() - last_network_activity >= 1.25:
                 break
+
+        if url and load_lazy:
+            self._load_lazy_content()
 
         frame_tree = self.cdp("Page.getFrameTree")
         main_frame = frame_tree.get("frameTree", {}).get("frame", {})
