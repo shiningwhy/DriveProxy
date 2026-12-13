@@ -78,6 +78,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
     var pageFilename by remember { mutableStateOf("response.txt") }
     var pageTitle by remember { mutableStateOf("") }
     var pageUrl by remember { mutableStateOf("") }
+    var pageArchivePath by remember { mutableStateOf("") }
     var favoriteTitle by remember { mutableStateOf("") }
     var favoriteUrl by remember { mutableStateOf("") }
     var favorites by remember {
@@ -100,8 +101,9 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
         pageText = response.text
         pageContentType = response.contentType
         pageFilename = response.filename.ifBlank { "response.txt" }
-        pageTitle = response.filename.ifBlank { response.url }
+        pageTitle = response.title.ifBlank { response.filename.ifBlank { response.url } }
         pageUrl = response.url
+        pageArchivePath = response.archiveLocalPath.orEmpty()
         pendingId = ""
         prefs.pendingRequestId = ""
         status = "Ответ получен · HTTP ${response.statusCode}"
@@ -114,7 +116,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
             return
         }
         try {
-            val response = YandexDisk.findResponse(prefs.token, nickname.trim(), pendingId)
+            val response = YandexDisk.findResponse(context, prefs.token, nickname.trim(), pendingId)
             if (response != null) acceptResponse(response)
             else if (manual) status = "Ответ пока не готов · код ${pendingId}"
         } catch (e: Exception) {
@@ -213,10 +215,46 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                         if (pendingId.isNotBlank()) {
                             Text("Ожидание ответа… проверка примерно каждые 0,75 секунды", style = MaterialTheme.typography.bodySmall)
                         }
-                        if (pageText.isNotEmpty()) {
+                        if (pageText.isNotEmpty() || pageArchivePath.isNotBlank()) {
                             Text(pageTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1)
                             Text(pageUrl, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            if (pageContentType.contains("html", ignoreCase = true)) {
+                            if (pageContentType.contains("mimearchive", ignoreCase = true) && pageArchivePath.isNotBlank()) {
+                                key(pageArchivePath) {
+                                    Box(
+                                        modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()
+                                    ) {
+                                        AndroidView(
+                                            factory = { viewContext ->
+                                                WebView(viewContext).apply {
+                                                    // MHTML is a self-contained snapshot downloaded from Yandex Disk.
+                                                    // JavaScript stays disabled and all network access remains blocked.
+                                                    settings.javaScriptEnabled = false
+                                                    settings.domStorageEnabled = false
+                                                    settings.blockNetworkLoads = true
+                                                    settings.allowFileAccess = true
+                                                    settings.allowFileAccessFromFileURLs = false
+                                                    settings.allowUniversalAccessFromFileURLs = false
+                                                    settings.allowContentAccess = false
+                                                    isVerticalScrollBarEnabled = true
+                                                    webViewClient = object : WebViewClient() {
+                                                        override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean = true
+                                                    }
+                                                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                                                }
+                                            },
+                                            update = { view ->
+                                                val localUrl = Uri.fromFile(java.io.File(pageArchivePath)).toString()
+                                                if (view.tag != localUrl) {
+                                                    view.tag = localUrl
+                                                    view.loadUrl(localUrl)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Text("Локальный архив · ресурсы сохранены Chromium", style = MaterialTheme.typography.bodySmall)
+                            } else if (pageContentType.contains("html", ignoreCase = true)) {
                                 key(pageText.hashCode()) {
                                     // Keep the native WebView strictly inside the content area.
                                     // The URL field and action buttons remain outside this clipped viewport.
