@@ -210,7 +210,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                 webViewClient = WebViewClient()
                                             }
                                         },
-                                        update = { it.loadDataWithBaseURL(pageUrl, pageText, "text/html", "UTF-8", null) },
+                                        update = { view -> if (view.tag != pageText) { view.tag = pageText; view.loadDataWithBaseURL(pageUrl, pageText, "text/html", "UTF-8", null) } },
                                         modifier = Modifier.fillMaxWidth().weight(1f)
                                     )
                                 }
@@ -271,7 +271,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                             busy = true
                                             scope.launch {
                                                 sendUrl(favorite.url, nickname, prefs, onSent = { id, normalized ->
-                                                    pendingId = id; prefs.pendingRequestId = id; url = normalized
+                                                    pendingId = id; prefs.pendingRequestId = id; url = normalized; sentCount = prefs.sentCount
                                                     status = "Быстрый запрос отправлен · ожидаю ответ…"; tab = 0
                                                 }, onError = { status = it })
                                                 busy = false
