@@ -12,7 +12,7 @@ import tkinter as tk
 import urllib.parse
 import webbrowser
 
-from chromium_capture import capture_page
+from chromium_capture import ChromiumSession
 from pathlib import Path
 from tkinter import messagebox, ttk
 
@@ -40,6 +40,13 @@ class DriveProxyApp:
         self.seen = set()
         self.started_at = int(time.time())
         self.session = requests.Session()
+        self.capture_session = None
+        self.capture_browser = None
+        self.mobile_ua = (
+            "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Mobile Safari/537.36"
+        )
         self.root.bind_all("<Control-KeyPress>", self._layout_independent_shortcuts, add="+")
 
         frame = ttk.Frame(root, padding=16)
@@ -262,13 +269,16 @@ class DriveProxyApp:
             browser = self.find_browser()
             if not browser:
                 raise RuntimeError("Chrome/Edge не найден для фоновой загрузки страницы.")
-            mobile_ua = (
-                "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Mobile Safari/537.36"
-            )
-            self.log("Запускаю Chromium с DevTools Protocol для сохранения страницы и ресурсов…")
-            captured = capture_page(browser, url, mobile_ua)
+            if (self.capture_session is None or self.capture_browser != browser
+                    or self.capture_session.process is None
+                    or self.capture_session.process.poll() is not None):
+                if self.capture_session is not None:
+                    self.capture_session.close()
+                self.log("Запускаю постоянную мобильную сессию Chromium…")
+                self.capture_session = ChromiumSession(browser, self.mobile_ua)
+                self.capture_browser = browser
+            self.log("Загружаю страницу в уже запущенном Chromium…")
+            captured = self.capture_session.capture(url)
             title = captured.get("title") or "Сохранённая страница"
             final_url = captured.get("url") or url
             if captured.get("kind") == "text":
@@ -444,6 +454,9 @@ class DriveProxyApp:
 
     def close(self):
         self.running = False
+        if self.capture_session is not None:
+            self.capture_session.close()
+            self.capture_session = None
         self.root.destroy()
 
 
