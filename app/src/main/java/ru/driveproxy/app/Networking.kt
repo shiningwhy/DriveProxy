@@ -162,7 +162,7 @@ object YandexDisk {
             archiveFile.writeBytes(archiveBytes)
             archiveLocalPath = archiveFile.absolutePath
         }
-        PageResponse(
+        val result = PageResponse(
             id = json.optString("id"),
             url = json.optString("url"),
             text = json.optString("text", json.optString("html")),
@@ -173,6 +173,22 @@ object YandexDisk {
             title = json.optString("title"),
             archiveLocalPath = archiveLocalPath
         )
+        deleteRequest(token, nickname, requestId)
+        result
+    }
+
+    private fun deleteRequest(token: String, nickname: String, requestId: String) {
+        val path = "app:/DriveProxy/$nickname/requests/$requestId.json"
+        runCatching {
+            http.newCall(
+                Request.Builder().url("$API/resources?path=${enc(path)}")
+                    .header("Authorization", "OAuth $token").delete().build()
+            ).execute().use { response ->
+                if (!response.isSuccessful && response.code != 404) {
+                    error("Не удалось удалить обработанный запрос: HTTP ${response.code}")
+                }
+            }
+        }
     }
 
     private fun ensureFolder(token: String, path: String) {
