@@ -249,6 +249,7 @@ class DriveProxyApp:
             if "html" in mime or extension in (".html", ".htm"):
                 result["html"] = content
             self.upload_response(request_id, result)
+            self.cleanup_old_responses(keep=2)
             self.log(f"Ответ отправлен на телефон: {filename} ({len(raw)} байт; {content_type}).")
             self.set_status("Ответ отправлен на Яндекс Диск")
         except Exception as exc:
@@ -264,6 +265,25 @@ class DriveProxyApp:
         href = upload.json()["href"]
         put = self.session.put(href, data=content, headers={"Content-Type": "application/json; charset=utf-8"}, timeout=60)
         put.raise_for_status()
+
+    def cleanup_old_responses(self, keep=2):
+        """Keep only the two most recently modified response files on Yandex Disk."""
+        folder = "app:/DriveProxy/driveproxy/responses"
+        response = self.api("GET", "/resources", params={"path": folder, "limit": 100})
+        if response.status_code == 404:
+            return
+        response.raise_for_status()
+        items = response.json().get("_embedded", {}).get("items", [])
+        files = [item for item in items if item.get("type") == "file" and item.get("name", "").lower().endswith(".json")]
+        files.sort(key=lambda item: item.get("modified", ""), reverse=True)
+        for item in files[keep:]:
+            path = item.get("path")
+            if not path:
+                continue
+            deleted = self.api("DELETE", "/resources", params={"path": path})
+            if deleted.status_code not in (202, 204, 404):
+                deleted.raise_for_status()
+            self.log(f"Удалён старый ответ: {item.get('name', path)}")
 
     def open_chromium(self, url):
         candidates = [
