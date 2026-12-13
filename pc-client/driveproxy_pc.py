@@ -4,6 +4,8 @@ import json
 import os
 import secrets
 import subprocess
+import tempfile
+import shutil
 import threading
 import time
 import tkinter as tk
@@ -16,7 +18,7 @@ import requests
 
 API = "https://cloud-api.yandex.net/v1/disk"
 REDIRECT = "https://oauth.yandex.ru/verification_code"
-POLL_SECONDS = 5
+POLL_SECONDS = 2
 MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 
 
@@ -137,7 +139,7 @@ class DriveProxyApp:
             self.running = True
             self.toggle.configure(text="Остановить")
             self.set_status("Ожидание запросов…")
-            self.log("Запущен опрос папки раз в 5 секунд.")
+            self.log("Запущен опрос папки раз в 2 секунды.")
             self.worker = threading.Thread(target=self.poll_loop, daemon=True)
             self.worker.start()
 
@@ -201,11 +203,28 @@ class DriveProxyApp:
             page.raise_for_status()
             content_type = page.headers.get("Content-Type", "application/octet-stream")
             raw = page.content
+
+            # For HTML, prefer the DOM after Chromium has executed the page's JavaScript.
+            # This is important for Google and other modern sites that build their UI dynamically.
+            mime = content_type.split(";", 1)[0].strip().lower()
+            if mime in ("text/html", "application/xhtml+xml") or "html" in mime:
+                browser = self.find_browser()
+                if browser:
+                    rendered = self.capture_rendered_html(browser, page.url)
+                    if rendered:
+                        raw = rendered.encode("utf-8")
+                        content_type = "text/html; charset=utf-8"
+                        self.log(f"Получен HTML после отрисовки Chromium ({len(raw)} байт).")
+                    else:
+                        self.log("Chromium не вернул готовую страницу; использую исходный HTML.")
+                else:
+                    self.log("Chrome/Edge не найден для отрисовки; использую исходный HTML.")
+
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ValueError("Ответ слишком большой (лимит 20 МБ).")
 
             parsed = urllib.parse.urlparse(page.url)
-            filename = os.path.basename(urllib.parse.unquote(parsed.path)) or "response.txt"
+            filename = os.path.basename(urllib.parse.unquote(parsed.path)) or "response.html"
             disposition = page.headers.get("Content-Disposition", "")
             if "filename=" in disposition.lower():
                 try:
@@ -214,6 +233,8 @@ class DriveProxyApp:
                         filename = urllib.parse.unquote(candidate)
                 except Exception:
                     pass
+            if "html" in content_type.lower() and not os.path.splitext(filename)[1]:
+                filename = "response.html"
             filename = os.path.basename(filename).replace("\\", "_").replace("/", "_")[:120] or "response.txt"
 
             mime = content_type.split(";", 1)[0].strip().lower()
@@ -230,7 +251,7 @@ class DriveProxyApp:
             is_text = mime.startswith(textual_mimes) or extension in textual_extensions
             if not is_text:
                 raise ValueError(f"Пока поддерживаются текстовые ответы, получен тип {content_type}.")
-            charset = page.encoding or "utf-8"
+            charset = "utf-8" if "html" in mime else (page.encoding or "utf-8")
             try:
                 content = raw.decode(charset, errors="replace")
             except LookupError:
@@ -255,6 +276,56 @@ class DriveProxyApp:
         except Exception as exc:
             self.log(f"Не удалось вернуть содержимое на телефон: {exc}")
             self.set_status("Не удалось получить ответ")
+
+    def find_browser(self):
+        candidates = [
+            os.path.join(os.getenv("PROGRAMFILES", r"C:\Program Files"), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("PROGRAMFILES", r"C:\Program Files"), "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+        ]
+        return next((path for path in candidates if path and os.path.isfile(path)), None)
+
+    def capture_rendered_html(self, browser, url):
+        profile = tempfile.mkdtemp(prefix="driveproxy-render-")
+        try:
+            command = [
+                browser,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                f"--user-data-dir={profile}",
+                "--virtual-time-budget=10000",
+                "--dump-dom",
+                url,
+            ]
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+                creationflags=flags,
+            )
+            html = result.stdout.strip()
+            if result.returncode != 0 or not html or "<html" not in html.lower():
+                detail = result.stderr.strip()[-500:]
+                self.log(f"Не удалось получить DOM Chromium (код {result.returncode}): {detail}")
+                return None
+            return html
+        except subprocess.TimeoutExpired:
+            self.log("Chromium не успел отрисовать страницу за 45 секунд.")
+            return None
+        except Exception as exc:
+            self.log(f"Ошибка headless Chromium: {exc}")
+            return None
+        finally:
+            shutil.rmtree(profile, ignore_errors=True)
 
     def upload_response(self, request_id, payload):
         folder = "app:/DriveProxy/driveproxy/responses"
