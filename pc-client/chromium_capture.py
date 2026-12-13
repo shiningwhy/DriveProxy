@@ -130,6 +130,20 @@ class ChromiumSession:
         except Exception:
             pass
 
+    def _wait_for_network_quiet(self, timeout=5.0, quiet=0.8):
+        deadline = time.monotonic() + timeout
+        last_activity = time.monotonic()
+        while time.monotonic() < deadline:
+            try:
+                message = json.loads(self.ws.recv())
+            except websocket.WebSocketTimeoutException:
+                if time.monotonic() - last_activity >= quiet:
+                    break
+                continue
+            if message.get("method", "").startswith("Network."):
+                last_activity = time.monotonic()
+                self.events.append(message)
+
     def capture(self, url=None, load_lazy=False):
         self.events = []
         started = time.monotonic()
@@ -162,6 +176,7 @@ class ChromiumSession:
 
         if url and load_lazy:
             self._load_lazy_content()
+            self._wait_for_network_quiet()
 
         frame_tree = self.cdp("Page.getFrameTree")
         main_frame = frame_tree.get("frameTree", {}).get("frame", {})
