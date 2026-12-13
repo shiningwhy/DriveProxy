@@ -32,8 +32,22 @@ class DriveProxyApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Drive Proxy — ПК-клиент")
-        self.root.geometry("680x520")
-        self.root.minsize(580, 420)
+        self.root.geometry("700x540")
+        self.root.minsize(600, 440)
+        self.root.configure(bg="#17191f")
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(".", background="#17191f", foreground="#e7e9ef", fieldbackground="#252832")
+        style.configure("TFrame", background="#17191f")
+        style.configure("TLabel", background="#17191f", foreground="#e7e9ef", font=("Segoe UI", 10))
+        style.configure("TButton", background="#303541", foreground="#f2f3f7", borderwidth=0, padding=(14, 9), focusthickness=0)
+        style.map("TButton", background=[("active", "#41495a"), ("disabled", "#252832")], foreground=[("disabled", "#777d8a")])
+        style.configure("TEntry", fieldbackground="#252832", foreground="#f2f3f7", insertcolor="#f2f3f7", borderwidth=0, padding=(10, 9), relief="flat")
+        style.configure("TSeparator", background="#343945")
+
         self.token = ""
         self.running = False
         self.worker = None
@@ -67,7 +81,7 @@ class DriveProxyApp:
         self.toggle.pack(anchor="w", pady=10)
 
         ttk.Label(frame, text="Журнал").pack(anchor="w")
-        self.log_box = tk.Text(frame, height=14, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log_box = tk.Text(frame, height=14, wrap="word", state="disabled", font=("Consolas", 9), bg="#20232b", fg="#d9dde7", insertbackground="#ffffff", relief="flat", borderwidth=0, padx=10, pady=9, highlightthickness=1, highlightbackground="#343945", highlightcolor="#59657a")
         self.log_box.pack(fill="both", expand=True, pady=(4, 0))
         self.log("Клиент готов. Укажи Client ID, затем авторизуй Яндекс Диск.")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -253,7 +267,15 @@ class DriveProxyApp:
                 self.log(f"Пропускаю старый запрос {filename}, созданный до запуска клиента.")
                 self.delete_request(path)
                 return
-            if payload.get("action") == "tap":
+            if payload.get("action") == "reload":
+                url = payload.get("url", "")
+                parsed = urllib.parse.urlparse(url)
+                if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                    raise ValueError("Для обновления нет корректного адреса страницы.")
+                self.log(f"Обновление открытой страницы: {url}")
+                self.set_status("Обновляю текущую страницу в Chromium…")
+                self.capture_and_upload_response(request_id, url, action={"type": "reload"})
+            elif payload.get("action") == "tap":
                 x = float(payload.get("x", -1))
                 y = float(payload.get("y", -1))
                 scroll_y = float(payload.get("scroll_y", 0))
@@ -301,7 +323,11 @@ class DriveProxyApp:
                 self.log("Запускаю постоянную мобильную сессию Chromium…")
                 self.capture_session = ChromiumSession(browser, self.mobile_ua)
                 self.capture_browser = browser
-            if action is not None:
+            if action is not None and action.get("type") == "reload":
+                self.log("Перезагружаю текущую вкладку Chromium…")
+                self.capture_session.reload()
+                captured = self.capture_session.capture()
+            elif action is not None:
                 self.log("Передаю нажатие в открытый Chromium…")
                 self.capture_session.tap(action["x"], action["y"], action.get("scroll_y", 0))
                 captured = self.capture_session.capture()
