@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -57,7 +58,7 @@ class AppPrefs(context: Context) {
         set(v) { p.edit().putString("favorites_json", v).apply() }
 }
 
-data class PageResponse(val id: String, val url: String, val text: String, val contentType: String, val filename: String, val createdAt: Long, val statusCode: Int)
+data class PageResponse(val id: String, val url: String, val text: String, val contentType: String, val filename: String, val createdAt: Long, val statusCode: Int, val title: String = "", val archiveLocalPath: String? = null)
 
 object Pkce {
     fun newVerifier(): String {
@@ -119,7 +120,7 @@ object YandexDisk {
         }
     }
 
-    suspend fun findResponse(token: String, nickname: String, requestId: String): PageResponse? = withContext(Dispatchers.IO) {
+    suspend fun findResponse(context: Context, token: String, nickname: String, requestId: String): PageResponse? = withContext(Dispatchers.IO) {
         if (requestId.isBlank()) return@withContext null
         val path = "app:/DriveProxy/$nickname/responses/$requestId.json"
         val href = http.newCall(
@@ -137,14 +138,39 @@ object YandexDisk {
         }
         val json = JSONObject(jsonText)
         if (json.optString("id") != requestId) return@withContext null
+        val contentType = json.optString("content_type", "text/html")
+        var archiveLocalPath: String? = null
+        if (contentType.contains("mimearchive", ignoreCase = true)) {
+            val archivePath = json.optString("archive_path")
+            require(archivePath.startsWith("app:/DriveProxy/")) { "Некорректный путь архива на Диске" }
+            val archiveHref = http.newCall(
+                Request.Builder().url("$API/resources/download?path=${enc(archivePath)}")
+                    .header("Authorization", "OAuth $token").get().build()
+            ).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) error(parseError(body, "Не удалось получить ссылку на архив (${response.code})"))
+                JSONObject(body).getString("href")
+            }
+            val archiveBytes = http.newCall(Request.Builder().url(archiveHref).get().build()).execute().use { response ->
+                if (!response.isSuccessful) error("Ошибка скачивания архива: HTTP ${response.code}")
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                require(bytes.isNotEmpty() && bytes.size <= 20 * 1024 * 1024) { "Архив пуст или превышает 20 МБ" }
+                bytes
+            }
+            val archiveFile = File(context.cacheDir, "driveproxy-${requestId}.mhtml")
+            archiveFile.writeBytes(archiveBytes)
+            archiveLocalPath = archiveFile.absolutePath
+        }
         PageResponse(
             id = json.optString("id"),
             url = json.optString("url"),
             text = json.optString("text", json.optString("html")),
-            contentType = json.optString("content_type", "text/html"),
+            contentType = contentType,
             filename = json.optString("filename", "response.txt"),
             createdAt = json.optLong("created_at", 0L),
-            statusCode = json.optInt("status_code", 0)
+            statusCode = json.optInt("status_code", 0),
+            title = json.optString("title"),
+            archiveLocalPath = archiveLocalPath
         )
     }
 
