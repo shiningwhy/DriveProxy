@@ -121,7 +121,9 @@ class DriveProxyApp:
 
     def move_to_processed(self, path, filename):
         destination = f"app:/DriveProxy/driveproxy/processed/{filename}"
-        self.api("PUT", "/resources", params={"path": "app:/DriveProxy/driveproxy/processed"}).raise_for_status()
+        folder_response = self.api("PUT", "/resources", params={"path": "app:/DriveProxy/driveproxy/processed"})
+        if folder_response.status_code not in (201, 202, 409):
+            folder_response.raise_for_status()
         response = self.api("POST", "/resources/move", params={"from": path, "path": destination, "overwrite": "true"})
         response.raise_for_status()
 
