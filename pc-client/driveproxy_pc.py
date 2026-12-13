@@ -17,7 +17,7 @@ import requests
 API = "https://cloud-api.yandex.net/v1/disk"
 REDIRECT = "https://oauth.yandex.ru/verification_code"
 POLL_SECONDS = 5
-MAX_HTML_BYTES = 5 * 1024 * 1024
+MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 
 
 def b64url(data):
@@ -195,30 +195,65 @@ class DriveProxyApp:
             page = self.session.get(
                 url,
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"},
-                timeout=30,
+                timeout=60,
                 allow_redirects=True,
             )
             page.raise_for_status()
-            content_type = page.headers.get("Content-Type", "")
-            if "html" not in content_type.lower() and not page.text.lstrip().lower().startswith(("<!doctype html", "<html")):
-                raise ValueError(f"Адрес вернул не HTML (Content-Type: {content_type or 'не указан'}).")
-            html_bytes = page.content
-            if len(html_bytes) > MAX_HTML_BYTES:
-                raise ValueError("Страница слишком большая (лимит 5 МБ).")
+            content_type = page.headers.get("Content-Type", "application/octet-stream")
+            raw = page.content
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ValueError("Ответ слишком большой (лимит 20 МБ).")
+
+            parsed = urllib.parse.urlparse(page.url)
+            filename = os.path.basename(urllib.parse.unquote(parsed.path)) or "response.txt"
+            disposition = page.headers.get("Content-Disposition", "")
+            if "filename=" in disposition.lower():
+                try:
+                    candidate = disposition.split("filename=", 1)[1].strip().strip('"').split(";")[0]
+                    if candidate:
+                        filename = urllib.parse.unquote(candidate)
+                except Exception:
+                    pass
+            filename = os.path.basename(filename).replace("\\", "_").replace("/", "_")[:120] or "response.txt"
+
+            mime = content_type.split(";", 1)[0].strip().lower()
+            extension = os.path.splitext(filename)[1].lower()
+            textual_mimes = (
+                "text/", "application/json", "application/xml", "application/javascript",
+                "application/x-javascript", "application/yaml", "application/x-yaml",
+                "application/csv", "application/x-www-form-urlencoded",
+            )
+            textual_extensions = {
+                ".txt", ".json", ".xml", ".yaml", ".yml", ".csv", ".conf",
+                ".list", ".md", ".html", ".htm", ".js", ".css", ".ini", ".log",
+            }
+            is_text = mime.startswith(textual_mimes) or extension in textual_extensions
+            if not is_text:
+                raise ValueError(f"Пока поддерживаются текстовые ответы, получен тип {content_type}.")
+            charset = page.encoding or "utf-8"
+            try:
+                content = raw.decode(charset, errors="replace")
+            except LookupError:
+                content = raw.decode("utf-8", errors="replace")
+
             result = {
                 "id": request_id,
                 "url": page.url,
+                "filename": filename,
                 "status_code": page.status_code,
                 "content_type": content_type,
                 "created_at": int(time.time() * 1000),
-                "html": page.text,
+                "size": len(raw),
+                "text": content,
             }
+            if "html" in mime or extension in (".html", ".htm"):
+                result["html"] = content
             self.upload_response(request_id, result)
-            self.log(f"HTML-ответ отправлен на телефон: {request_id} ({len(html_bytes)} байт).")
-            self.set_status("HTML-ответ отправлен на Яндекс Диск")
+            self.log(f"Ответ отправлен на телефон: {filename} ({len(raw)} байт; {content_type}).")
+            self.set_status("Ответ отправлен на Яндекс Диск")
         except Exception as exc:
-            self.log(f"Не удалось вернуть страницу на телефон: {exc}")
-            self.set_status("Не удалось получить HTML-ответ")
+            self.log(f"Не удалось вернуть содержимое на телефон: {exc}")
+            self.set_status("Не удалось получить ответ")
 
     def upload_response(self, request_id, payload):
         folder = "app:/DriveProxy/driveproxy/responses"
