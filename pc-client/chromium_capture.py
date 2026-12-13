@@ -21,7 +21,11 @@ class ChromiumSession:
         self.ws = None
         self.command_id = 0
         self.events = []
-        self._start()
+        try:
+            self._start()
+        except Exception:
+            self.close()
+            raise
 
     def _start(self):
         command = [
@@ -96,7 +100,8 @@ class ChromiumSession:
         # Wait for load and a short network-idle window instead of a fixed 18 seconds.
         # A hard limit prevents analytics or long polling from holding the request forever.
         deadline = time.monotonic() + 12
-        loaded = False
+        # The load event may have arrived while waiting for Page.navigate's response.
+        loaded = any(event.get("method") == "Page.loadEventFired" for event in self.events)
         last_network_activity = time.monotonic()
         while time.monotonic() < deadline:
             try:
