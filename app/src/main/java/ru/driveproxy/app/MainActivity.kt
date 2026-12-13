@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.view.View
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -241,7 +242,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                             val target = request.url.toString()
                                                             val scheme = request.url.scheme?.lowercase()
                                                             if (scheme == "http" || scheme == "https") {
-                                                                if (!busy) {
+                                                                if (!busy && pendingId.isBlank()) {
                                                                     busy = true
                                                                     scope.launch {
                                                                         sendUrl(target, nickname, prefs, onSent = { id, normalized ->
@@ -260,6 +261,46 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                             // External navigation is never performed by the phone's WebView.
                                                             return true
                                                         }
+                                                    }
+                                                    var downX = 0f
+                                                    var downY = 0f
+                                                    setOnTouchListener { view, event ->
+                                                        when (event.actionMasked) {
+                                                            MotionEvent.ACTION_DOWN -> {
+                                                                downX = event.x
+                                                                downY = event.y
+                                                            }
+                                                            MotionEvent.ACTION_UP -> {
+                                                                val dx = event.x - downX
+                                                                val dy = event.y - downY
+                                                                if (dx * dx + dy * dy < 400f && !busy && pendingId.isBlank()) {
+                                                                    val tapX = (event.x * 412f / view.width.coerceAtLeast(1)).coerceIn(0f, 412f)
+                                                                    val tapY = (event.y * 915f / view.height.coerceAtLeast(1)).coerceIn(0f, 915f)
+                                                                    val remoteScroll = (view.scrollY * 915f / view.height.coerceAtLeast(1)).coerceAtLeast(0f)
+                                                                    view.postDelayed({
+                                                                        val hit = (view as WebView).hitTestResult
+                                                                        val externalAnchor = hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE &&
+                                                                            hit.extra?.startsWith("http", ignoreCase = true) == true
+                                                                        if (!externalAnchor && !busy && pendingId.isBlank()) {
+                                                                            busy = true
+                                                                            scope.launch {
+                                                                                sendTap(pageUrl, tapX, tapY, remoteScroll, nickname, prefs,
+                                                                                    onSent = { id ->
+                                                                                        pendingId = id
+                                                                                        prefs.pendingRequestId = id
+                                                                                        sentCount = prefs.sentCount
+                                                                                        status = "Нажатие отправлено на ПК · ожидаю обновлённую страницу…"
+                                                                                    },
+                                                                                    onError = { status = it }
+                                                                                )
+                                                                                busy = false
+                                                                            }
+                                                                        }
+                                                                    }, 100)
+                                                                }
+                                                            }
+                                                        }
+                                                        false
                                                     }
                                                     setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                                                 }
@@ -444,6 +485,41 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                 }
             }
         }
+    }
+}
+
+private suspend fun sendTap(
+    pageUrl: String,
+    x: Float,
+    y: Float,
+    scrollY: Float,
+    nickname: String,
+    prefs: AppPrefs,
+    onSent: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    try {
+        require(prefs.token.isNotBlank()) { "Сначала подключи Яндекс Диск в настройках" }
+        val cleanNick = nickname.trim()
+        require(cleanNick.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}")) && cleanNick != "." && cleanNick != "..") {
+            "Некорректное имя папки на Диске"
+        }
+        val id = RequestIds.next()
+        val payload = JSONObject()
+            .put("id", id)
+            .put("action", "tap")
+            .put("url", pageUrl)
+            .put("x", x.toDouble())
+            .put("y", y.toDouble())
+            .put("scroll_y", scrollY.toDouble())
+            .put("created_at", System.currentTimeMillis() / 1000)
+            .put("source", "android")
+            .toString(2)
+        YandexDisk.uploadRequest(prefs.token, cleanNick, id, payload)
+        prefs.sentCount = prefs.sentCount + 1
+        onSent(id)
+    } catch (e: Exception) {
+        onError("Не удалось отправить нажатие: ${e.message}")
     }
 }
 
