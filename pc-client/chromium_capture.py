@@ -124,8 +124,25 @@ def capture_page(browser, url, user_agent):
                 }
         snapshot = cdp("Page.captureSnapshot", {"format": "mhtml"}, wait=35)
         archive = snapshot.get("data", "")
-        if not archive or "MIME-Version:" not in archive[:500]:
-            raise RuntimeError("Chromium вернул пустой или некорректный MHTML-снимок.")
+        if not isinstance(archive, str):
+            raise RuntimeError(
+                f"DevTools вернул неожиданный тип MHTML: {type(archive).__name__}."
+            )
+        archive = archive.lstrip("\\ufeff")
+        header_probe = archive[:8192].lower()
+        has_mime_header = (
+            "mime-version:" in header_probe
+            or "content-type: multipart/related" in header_probe
+            or "snapshot-content-location:" in header_probe
+            or "from: <saved by blink>" in header_probe
+        )
+        has_multipart = "boundary=" in header_probe or "content-location:" in header_probe
+        if len(archive.encode("utf-8")) < 256 or not (has_mime_header and has_multipart):
+            preview = repr(archive[:350])
+            raise RuntimeError(
+                "Chromium вернул ответ, который не похож на MHTML "
+                f"(размер: {len(archive.encode('utf-8'))} байт; начало: {preview})."
+            )
         return {"kind": "archive", "archive": archive.encode("utf-8"),
                 "url": final_url, "title": title}
     finally:
