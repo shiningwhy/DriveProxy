@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Delete
@@ -41,6 +42,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,6 +59,9 @@ class MainActivity : ComponentActivity() {
     private var sharedUrl by mutableStateOf("")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(18, 19, 24)
+        window.navigationBarColor = android.graphics.Color.rgb(18, 19, 24)
+        window.decorView.systemUiVisibility = window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
         sharedUrl = extractSharedUrl(intent)
         setContent { DriveProxyScreen(sharedUrl) { sharedUrl = "" } }
     }
@@ -160,27 +168,60 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
         }
     }
 
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    val appColors = darkColorScheme(
+        primary = Color(0xFF8AB4F8),
+        onPrimary = Color(0xFF10243F),
+        primaryContainer = Color(0xFF203A5F),
+        onPrimaryContainer = Color(0xFFDCE8FF),
+        secondary = Color(0xFFB8C7DC),
+        secondaryContainer = Color(0xFF26364B),
+        onSecondaryContainer = Color(0xFFDCE8FF),
+        background = Color(0xFF121318),
+        surface = Color(0xFF121318),
+        surfaceVariant = Color(0xFF24262D),
+        onSurface = Color(0xFFE5E6EB),
+        onSurfaceVariant = Color(0xFFAAADB7),
+        outline = Color(0xFF454954),
+        outlineVariant = Color(0xFF30333B)
+    )
+    val appTypography = Typography(
+        bodyLarge = TextStyle(fontSize = 15.sp),
+        bodyMedium = TextStyle(fontSize = 14.sp),
+        bodySmall = TextStyle(fontSize = 12.sp),
+        titleLarge = TextStyle(fontSize = 21.sp),
+        titleMedium = TextStyle(fontSize = 17.sp),
+        titleSmall = TextStyle(fontSize = 14.sp),
+        labelLarge = TextStyle(fontSize = 14.sp),
+        labelMedium = TextStyle(fontSize = 12.sp),
+        labelSmall = TextStyle(fontSize = 11.sp)
+    )
+    MaterialTheme(colorScheme = appColors, typography = appTypography) {
         Scaffold(
             topBar = { TopAppBar(title = { Text("Drive Proxy") }) },
             bottomBar = {
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 18.dp),
+                    modifier = Modifier.fillMaxWidth().height(56.dp)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 44.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     listOf(Icons.Default.Language, Icons.Default.Bookmark, Icons.Default.Settings).forEachIndexed { index, image ->
+                        val selected = tab == index
+                        val indicatorShape = RoundedCornerShape(17.dp)
                         Box(
-                            modifier = Modifier.weight(1f).fillMaxHeight().clickable { tab = index },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
-                                modifier = Modifier.size(48.dp)
-                                    .then(if (tab == index) Modifier.background(MaterialTheme.colorScheme.secondaryContainer, CircleShape) else Modifier),
+                                modifier = Modifier.size(width = 58.dp, height = 40.dp)
+                                    .clip(indicatorShape)
+                                    .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                    .clickable { tab = index },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(image, contentDescription = listOf("Браузер", "Избранное", "Настройки")[index],
-                                    modifier = Modifier.size(24.dp),
-                                    tint = if (tab == index) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    modifier = Modifier.size(23.dp),
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -206,7 +247,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                     } else status = "Этот адрес уже в избранном"
                                 },
                                 modifier = Modifier.size(38.dp)
-                            ) { Icon(Icons.Default.Bookmark, "Добавить в избранное", tint = MaterialTheme.colorScheme.primary) }
+                            ) { Icon(Icons.Outlined.Bookmark, "Добавить в избранное", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                             OutlinedTextField(
                                 value = url, onValueChange = { url = it },
                                 placeholder = { Text("Адрес или поиск", maxLines = 1) },
@@ -450,15 +491,14 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                     }
                     favorites.forEachIndexed { index, favorite ->
                         var dragOffset by remember(index, favorites) { mutableFloatStateOf(0f) }
-                        Card(
+                        Column(
                             modifier = Modifier.fillMaxWidth().graphicsLayer {
                                 translationY = dragOffset
-                                shadowElevation = if (dragOffset != 0f) 12.dp.toPx() else 0f
-                            },
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                                shadowElevation = if (dragOffset != 0f) 10.dp.toPx() else 0f
+                            }
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -511,6 +551,9 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                     onClick = { persistFavorites(favorites.filterNot { it.url == favorite.url }) },
                                     modifier = Modifier.size(38.dp)
                                 ) { Icon(Icons.Default.Delete, "Удалить", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.error) }
+                            }
+                            if (index < favorites.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.7.dp)
                             }
                         }
                     }
