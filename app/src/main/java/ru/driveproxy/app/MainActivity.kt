@@ -172,12 +172,17 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                     onClick = {
                         busy = true
                         scope.launch {
-                            runCatching { YandexDisk.downloadLatestResponse(prefs.token, nickname.trim()) }
-                                .onSuccess {
-                                    pageHtml = it.html
-                                    pageTitle = it.title
-                                    pageUrl = it.url
-                                    status = "Получен ответ от ПК: ${it.id}"
+                            runCatching { YandexDisk.findNextResponse(prefs.token, nickname.trim(), prefs.lastResponseAt) }
+                                .onSuccess { response ->
+                                    if (response == null) {
+                                        status = "Новых ответов пока нет"
+                                    } else {
+                                        pageHtml = response.html
+                                        pageTitle = response.url
+                                        pageUrl = response.url
+                                        prefs.lastResponseAt = response.createdAt
+                                        status = "Получен ответ от ПК: ${response.id} · HTTP ${response.statusCode}"
+                                    }
                                 }
                                 .onFailure { status = "Не удалось получить ответ: ${it.message}" }
                             busy = false
