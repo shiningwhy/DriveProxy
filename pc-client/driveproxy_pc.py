@@ -205,7 +205,7 @@ class DriveProxyApp:
                 "url": page.url,
                 "status_code": page.status_code,
                 "content_type": content_type,
-                "created_at": int(time.time()),
+                "created_at": int(time.time() * 1000),
                 "html": page.text,
             }
             self.upload_response(request_id, result)
