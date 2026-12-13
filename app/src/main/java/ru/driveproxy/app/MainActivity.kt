@@ -160,7 +160,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
         Scaffold(
             topBar = { TopAppBar(title = { Text("Drive Proxy") }) },
             bottomBar = {
-                NavigationBar(modifier = Modifier.height(58.dp), windowInsets = WindowInsets(0.dp)) {
+                NavigationBar(modifier = Modifier.height(58.dp)) {
                     NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Language, null, modifier = Modifier.size(22.dp)) }, label = null)
                     NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Flag, "Избранное", modifier = Modifier.size(22.dp)) }, label = null)
                     NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Settings, null, modifier = Modifier.size(22.dp)) }, label = null)
