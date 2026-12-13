@@ -237,7 +237,29 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                     settings.allowContentAccess = false
                                                     isVerticalScrollBarEnabled = true
                                                     webViewClient = object : WebViewClient() {
-                                                        override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean = true
+                                                        override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                                                            val target = request.url.toString()
+                                                            val scheme = request.url.scheme?.lowercase()
+                                                            if (scheme == "http" || scheme == "https") {
+                                                                if (!busy) {
+                                                                    busy = true
+                                                                    scope.launch {
+                                                                        sendUrl(target, nickname, prefs, onSent = { id, normalized ->
+                                                                            pendingId = id
+                                                                            prefs.pendingRequestId = id
+                                                                            sentCount = prefs.sentCount
+                                                                            url = normalized
+                                                                            status = "Переход отправлен на ПК · ожидаю страницу…"
+                                                                        }, onError = { status = it })
+                                                                        busy = false
+                                                                    }
+                                                                } else {
+                                                                    status = "Подожди завершения предыдущего запроса"
+                                                                }
+                                                            }
+                                                            // External navigation is never performed by the phone's WebView.
+                                                            return true
+                                                        }
                                                     }
                                                     setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                                                 }
