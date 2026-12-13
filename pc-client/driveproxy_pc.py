@@ -38,8 +38,6 @@ class DriveProxyApp:
         self.seen = set()
         self.started_at = int(time.time())
         self.session = requests.Session()
-        self.profile = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "DriveProxy" / "ChromiumProfile"
-        self.profile.mkdir(parents=True, exist_ok=True)
 
         frame = ttk.Frame(root, padding=16)
         frame.pack(fill="both", expand=True)
@@ -186,46 +184,73 @@ class DriveProxyApp:
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
                 raise ValueError("В JSON нет корректного HTTP(S)-адреса.")
             self.log(f"Получен запрос: {url}")
-            self.open_chromium(url)
-            self.set_status("Открыт URL; получаю HTML…")
+            self.set_status("Загружаю мобильную версию сайта в фоновом Chromium…")
             self.capture_and_upload_response(request_id, url)
         except Exception as exc:
             self.log(f"Не удалось обработать {filename}: {exc}")
 
     def capture_and_upload_response(self, request_id, url):
+        mobile_ua = (
+            "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Mobile Safari/537.36"
+        )
+        page = None
+        raw = b""
+        content_type = "text/html; charset=utf-8"
+        final_url = url
+        status_code = 200
         try:
-            page = self.session.get(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"},
-                timeout=60,
-                allow_redirects=True,
-            )
-            page.raise_for_status()
-            content_type = page.headers.get("Content-Type", "application/octet-stream")
-            raw = page.content
+            # Try a normal mobile-UA request first (useful for text files and simple pages).
+            # Do not stop on HTTP errors: some sites only work when loaded by Chromium.
+            try:
+                page = self.session.get(
+                    url,
+                    headers={"User-Agent": mobile_ua, "Accept": "text/html,application/xhtml+xml,application/json,text/plain,*/*"},
+                    timeout=45,
+                    allow_redirects=True,
+                )
+                final_url = page.url
+                status_code = page.status_code
+                content_type = page.headers.get("Content-Type", "application/octet-stream")
+                raw = page.content
+            except requests.RequestException as exc:
+                self.log(f"Прямой запрос не удался; пробую Chromium: {exc}")
 
-            # For HTML, prefer the DOM after Chromium has executed the page's JavaScript.
-            # This is important for Google and other modern sites that build their UI dynamically.
             mime = content_type.split(";", 1)[0].strip().lower()
-            if mime in ("text/html", "application/xhtml+xml") or "html" in mime:
+            is_html = (
+                page is None
+                or mime in ("text/html", "application/xhtml+xml")
+                or "html" in mime
+                or (page is not None and page.status_code >= 400)
+            )
+
+            if is_html:
                 browser = self.find_browser()
-                if browser:
-                    rendered = self.capture_rendered_html(browser, page.url)
-                    if rendered:
-                        raw = rendered.encode("utf-8")
-                        content_type = "text/html; charset=utf-8"
-                        self.log(f"Получен HTML после отрисовки Chromium ({len(raw)} байт).")
-                    else:
-                        self.log("Chromium не вернул готовую страницу; использую исходный HTML.")
+                if not browser:
+                    raise RuntimeError("Chrome/Edge не найден для фоновой загрузки страницы.")
+                rendered = self.capture_rendered_html(browser, final_url)
+                if rendered:
+                    raw = rendered.encode("utf-8")
+                    content_type = "text/html; charset=utf-8"
+                    mime = "text/html"
+                    self.log(f"Получен DOM мобильной страницы Chromium ({len(raw)} байт).")
+                elif page is None or (page is not None and page.status_code >= 400):
+                    if page is not None:
+                        page.raise_for_status()
+                    raise RuntimeError("Chromium не смог получить содержимое страницы.")
                 else:
-                    self.log("Chrome/Edge не найден для отрисовки; использую исходный HTML.")
+                    self.log("Chromium не вернул готовую страницу; использую исходный HTML.")
+
+            if page is not None and page.status_code >= 400 and not is_html:
+                page.raise_for_status()
 
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ValueError("Ответ слишком большой (лимит 20 МБ).")
 
-            parsed = urllib.parse.urlparse(page.url)
+            parsed = urllib.parse.urlparse(final_url)
             filename = os.path.basename(urllib.parse.unquote(parsed.path)) or "response.html"
-            disposition = page.headers.get("Content-Disposition", "")
+            disposition = page.headers.get("Content-Disposition", "") if page is not None else ""
             if "filename=" in disposition.lower():
                 try:
                     candidate = disposition.split("filename=", 1)[1].strip().strip('"').split(";")[0]
@@ -235,7 +260,7 @@ class DriveProxyApp:
                     pass
             if "html" in content_type.lower() and not os.path.splitext(filename)[1]:
                 filename = "response.html"
-            filename = os.path.basename(filename).replace("\\", "_").replace("/", "_")[:120] or "response.txt"
+            filename = os.path.basename(filename).replace("\\\\", "_").replace("/", "_")[:120] or "response.txt"
 
             mime = content_type.split(";", 1)[0].strip().lower()
             extension = os.path.splitext(filename)[1].lower()
@@ -251,7 +276,7 @@ class DriveProxyApp:
             is_text = mime.startswith(textual_mimes) or extension in textual_extensions
             if not is_text:
                 raise ValueError(f"Пока поддерживаются текстовые ответы, получен тип {content_type}.")
-            charset = "utf-8" if "html" in mime else (page.encoding or "utf-8")
+            charset = "utf-8" if "html" in mime else ((page.encoding if page is not None else None) or "utf-8")
             try:
                 content = raw.decode(charset, errors="replace")
             except LookupError:
@@ -259,9 +284,9 @@ class DriveProxyApp:
 
             result = {
                 "id": request_id,
-                "url": page.url,
+                "url": final_url,
                 "filename": filename,
-                "status_code": page.status_code,
+                "status_code": status_code,
                 "content_type": content_type,
                 "created_at": int(time.time() * 1000),
                 "size": len(raw),
@@ -288,7 +313,14 @@ class DriveProxyApp:
         return next((path for path in candidates if path and os.path.isfile(path)), None)
 
     def capture_rendered_html(self, browser, url):
-        profile = tempfile.mkdtemp(prefix="driveproxy-render-")
+        # Headless Chromium: no visible windows are created. Use a phone-sized viewport,
+        # Android user-agent and touch input so responsive sites serve their mobile layout.
+        profile = tempfile.mkdtemp(prefix="driveproxy-mobile-")
+        mobile_ua = (
+            "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Mobile Safari/537.36"
+        )
         try:
             command = [
                 browser,
@@ -298,9 +330,14 @@ class DriveProxyApp:
                 "--no-default-browser-check",
                 "--disable-extensions",
                 "--disable-blink-features=AutomationControlled",
-                "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "--disable-dev-shm-usage",
+                "--hide-scrollbars",
+                "--touch-events=enabled",
+                "--force-device-scale-factor=2",
+                "--window-size=412,915",
+                f"--user-agent={mobile_ua}",
                 f"--user-data-dir={profile}",
-                "--virtual-time-budget=10000",
+                "--virtual-time-budget=15000",
                 "--dump-dom",
                 url,
             ]
@@ -311,20 +348,20 @@ class DriveProxyApp:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=45,
+                timeout=60,
                 creationflags=flags,
             )
             html = result.stdout.strip()
             if result.returncode != 0 or not html or "<html" not in html.lower():
                 detail = result.stderr.strip()[-500:]
-                self.log(f"Не удалось получить DOM Chromium (код {result.returncode}): {detail}")
+                self.log(f"Не удалось получить DOM мобильного Chromium (код {result.returncode}): {detail}")
                 return None
             return html
         except subprocess.TimeoutExpired:
-            self.log("Chromium не успел отрисовать страницу за 45 секунд.")
+            self.log("Мобильный Chromium не успел загрузить страницу за 60 секунд.")
             return None
         except Exception as exc:
-            self.log(f"Ошибка headless Chromium: {exc}")
+            self.log(f"Ошибка фонового мобильного Chromium: {exc}")
             return None
         finally:
             shutil.rmtree(profile, ignore_errors=True)
@@ -357,21 +394,6 @@ class DriveProxyApp:
             if deleted.status_code not in (202, 204, 404):
                 deleted.raise_for_status()
             self.log(f"Удалён старый ответ: {item.get('name', path)}")
-
-    def open_chromium(self, url):
-        candidates = [
-            os.path.join(os.getenv("PROGRAMFILES", r"C:\Program Files"), "Google", "Chrome", "Application", "chrome.exe"),
-            os.path.join(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), "Google", "Chrome", "Application", "chrome.exe"),
-            os.path.join(os.getenv("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
-            os.path.join(os.getenv("PROGRAMFILES", r"C:\Program Files"), "Microsoft", "Edge", "Application", "msedge.exe"),
-            os.path.join(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
-        ]
-        browser = next((p for p in candidates if p and os.path.isfile(p)), None)
-        if browser:
-            subprocess.Popen([browser, f"--user-data-dir={self.profile}", "--new-window", url])
-        else:
-            self.log("Chrome/Edge не найден. Открываю URL в браузере Windows по умолчанию.")
-            webbrowser.open(url)
 
     def close(self):
         self.running = False
