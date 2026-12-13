@@ -128,6 +128,52 @@ object YandexDisk {
         }
     }
 
+
+    suspend fun downloadLatestResponse(token: String, nickname: String): PageResponse = withContext(Dispatchers.IO) {
+        require(token.isNotBlank()) { "Нет OAuth-токена" }
+        require(nickname.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}")) && nickname != "." && nickname != "..") {
+            "Проверь ник / имя папки"
+        }
+        val folder = "app:/DriveProxy/$nickname/responses"
+        val listRequest = Request.Builder()
+            .url("$API/resources?path=${enc(folder)}&limit=100&sort=name")
+            .header("Authorization", "OAuth $token")
+            .get()
+            .build()
+        val files = http.newCall(listRequest).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error(parseError(body, "Не удалось проверить ответы (${response.code})"))
+            val items = JSONObject(body).optJSONObject("_embedded")?.optJSONArray("items")
+            (0 until (items?.length() ?: 0)).mapNotNull { index ->
+                items?.optJSONObject(index)?.takeIf { it.optString("type") == "file" && it.optString("name").endsWith(".json") }
+            }
+        }
+        val latest = files.maxByOrNull { it.optString("modified") }
+            ?: error("Ответов пока нет. Сначала отправь URL с телефона.")
+        val filePath = latest.optString("path")
+        val downloadRequest = Request.Builder()
+            .url("$API/resources/download?path=${enc(filePath)}")
+            .header("Authorization", "OAuth $token")
+            .get()
+            .build()
+        val href = http.newCall(downloadRequest).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error(parseError(body, "Не удалось получить ссылку ответа (${response.code})"))
+            JSONObject(body).getString("href")
+        }
+        val content = http.newCall(Request.Builder().url(href).get().build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error("Не удалось скачать ответ: HTTP ${response.code}")
+            JSONObject(body)
+        }
+        PageResponse(
+            id = content.optString("id"),
+            title = content.optString("title").ifBlank { content.optString("url") },
+            url = content.optString("url"),
+            html = content.optString("html")
+        )
+    }
+
     private fun ensureFolder(token: String, path: String) {
         val url = "$API/resources?path=${enc(path)}"
         val request = Request.Builder()
@@ -170,3 +216,5 @@ private fun parseError(body: String, fallback: String): String = try {
 } catch (_: Exception) {
     fallback
 }
+
+data class PageResponse(val id: String, val title: String, val url: String, val html: String)
