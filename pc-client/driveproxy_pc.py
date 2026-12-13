@@ -11,6 +11,8 @@ import time
 import tkinter as tk
 import urllib.parse
 import webbrowser
+
+from chromium_capture import capture_page
 from pathlib import Path
 from tkinter import messagebox, ttk
 
@@ -254,97 +256,50 @@ class DriveProxyApp:
             self.log(f"Не удалось обработать {filename}: {exc}")
 
     def capture_and_upload_response(self, request_id, url):
-        # Web pages are fetched by Chromium FIRST. Do not prefetch HTML with requests:
-        # requests may bypass a browser-only VPN/proxy and return a different IP error.
-        page = None
-        raw = b""
-        content_type = "text/html; charset=utf-8"
-        final_url = url
-        status_code = 200
+        # The browser performs the navigation and creates a self-contained MHTML snapshot.
+        # No Python HTTP request is made to the destination website.
         try:
             browser = self.find_browser()
             if not browser:
                 raise RuntimeError("Chrome/Edge не найден для фоновой загрузки страницы.")
-
-            rendered = self.capture_rendered_html(browser, url)
-            if rendered:
-                raw = rendered.encode("utf-8")
-                content_type = "text/html; charset=utf-8"
-                self.log(f"Страница получена непосредственно Chromium ({len(raw)} байт); requests для HTML не использовался.")
-            else:
-                # Never replace a failed browser capture with requests: that would
-                # bypass a browser-only VPN/proxy and send a different response.
-                raise RuntimeError(
-                    "Chromium не вернул HTML. Прямой запрос через Python отключён, "
-                    "чтобы не обходить VPN/прокси браузера."
-                )
-
-            if len(raw) > MAX_RESPONSE_BYTES:
-                raise ValueError("Ответ слишком большой (лимит 20 МБ).")
-
-            parsed = urllib.parse.urlparse(final_url)
-            filename = os.path.basename(urllib.parse.unquote(parsed.path)) or "response.html"
-            disposition = page.headers.get("Content-Disposition", "") if page is not None else ""
-            if "filename=" in disposition.lower():
-                try:
-                    candidate = disposition.split("filename=", 1)[1].strip().strip('"').split(";")[0]
-                    if candidate:
-                        filename = urllib.parse.unquote(candidate)
-                except Exception:
-                    pass
-            if "html" in content_type.lower() and not os.path.splitext(filename)[1]:
-                filename = "response.html"
-            filename = os.path.basename(filename).replace("\\\\", "_").replace("/", "_")[:120] or "response.txt"
-
-            mime = content_type.split(";", 1)[0].strip().lower()
-            extension = os.path.splitext(filename)[1].lower()
-            textual_mimes = (
-                "text/", "application/json", "application/xml", "application/javascript",
-                "application/x-javascript", "application/yaml", "application/x-yaml",
-                "application/csv", "application/x-www-form-urlencoded",
+            mobile_ua = (
+                "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Mobile Safari/537.36"
             )
-            textual_extensions = {
-                ".txt", ".json", ".xml", ".yaml", ".yml", ".csv", ".conf",
-                ".list", ".md", ".html", ".htm", ".js", ".css", ".ini", ".log",
-            }
-            is_text = mime.startswith(textual_mimes) or extension in textual_extensions or "html" in mime
-            if not is_text:
-                raise ValueError(f"Пока поддерживаются текстовые ответы, получен тип {content_type}.")
-            charset = "utf-8" if "html" in mime else ((page.encoding if page is not None else None) or "utf-8")
-            try:
-                content = raw.decode(charset, errors="replace")
-            except LookupError:
-                content = raw.decode("utf-8", errors="replace")
-
+            self.log("Запускаю Chromium с DevTools Protocol для сохранения страницы и ресурсов…")
+            captured = capture_page(browser, url, mobile_ua)
+            archive = captured["archive"]
+            if not archive or len(archive) > MAX_RESPONSE_BYTES:
+                raise ValueError("Архив страницы пуст или превышает лимит 20 МБ.")
+            archive_name = f"{request_id}.mhtml"
+            archive_path = f"app:/DriveProxy/driveproxy/responses/{archive_name}"
+            title = captured.get("title") or "Сохранённая страница"
             result = {
                 "id": request_id,
-                "url": final_url,
-                "filename": filename,
-                "status_code": status_code,
-                "content_type": content_type,
+                "url": captured.get("url") or url,
+                "filename": archive_name,
+                "title": title,
+                "status_code": 200,
+                "content_type": "application/x-mimearchive",
+                "archive_path": archive_path,
+                "archive_size": len(archive),
                 "created_at": int(time.time() * 1000),
-                "size": len(raw),
-                "text": content,
+                "text": "",
             }
-            if "html" in mime or extension in (".html", ".htm"):
-                result["html"] = content
-            self.upload_response(request_id, result)
+            self.upload_response(request_id, result, archive_bytes=archive)
             self.cleanup_old_responses(keep=2)
-            self.log(f"Ответ отправлен на телефон: {filename} ({len(raw)} байт; {content_type}).")
-            self.set_status("Ответ отправлен на Яндекс Диск")
+            self.log(f"Архив Chromium отправлен на телефон: {len(archive)} байт (HTML и связанные ресурсы).")
+            self.set_status("Архив страницы отправлен на Яндекс Диск")
         except Exception as exc:
-            error_text = f"Drive Proxy: Chromium не смог получить страницу.\\n\\n{exc}"
-            self.log(f"Не удалось получить страницу в Chromium: {exc}")
+            error_text = f"Drive Proxy: Chromium не смог сохранить страницу.\\n\\n{exc}"
+            self.log(f"Не удалось сохранить страницу в Chromium: {exc}")
             try:
                 error_payload = {
-                    "id": request_id,
-                    "url": url,
-                    "filename": "driveproxy-error.txt",
-                    "status_code": 0,
-                    "content_type": "text/plain; charset=utf-8",
+                    "id": request_id, "url": url, "filename": "driveproxy-error.txt",
+                    "status_code": 0, "content_type": "text/plain; charset=utf-8",
                     "created_at": int(time.time() * 1000),
-                    "size": len(error_text.encode("utf-8")),
-                    "text": error_text,
+                    "size": len(error_text.encode("utf-8")), "text": error_text,
                 }
                 self.upload_response(request_id, error_payload)
                 self.log("Диагностика ошибки отправлена на телефон.")
@@ -417,14 +372,29 @@ class DriveProxyApp:
         finally:
             shutil.rmtree(profile, ignore_errors=True)
 
-    def upload_response(self, request_id, payload):
+    def upload_response(self, request_id, payload, archive_bytes=None):
         folder = "app:/DriveProxy/driveproxy/responses"
+        if archive_bytes is not None:
+            archive_path = payload["archive_path"]
+            upload = self.api("GET", "/resources/upload", params={"path": archive_path, "overwrite": "true"})
+            upload.raise_for_status()
+            href = upload.json()["href"]
+            put = self.session.put(
+                href, data=archive_bytes,
+                headers={"Content-Type": "application/x-mimearchive"}, timeout=120
+            )
+            put.raise_for_status()
+
+        # Publish the JSON pointer only after the archive upload has completed.
         path = f"{folder}/{request_id}.json"
         content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         upload = self.api("GET", "/resources/upload", params={"path": path, "overwrite": "true"})
         upload.raise_for_status()
         href = upload.json()["href"]
-        put = self.session.put(href, data=content, headers={"Content-Type": "application/json; charset=utf-8"}, timeout=60)
+        put = self.session.put(
+            href, data=content,
+            headers={"Content-Type": "application/json; charset=utf-8"}, timeout=60
+        )
         put.raise_for_status()
 
     def cleanup_old_responses(self, keep=2):
@@ -435,7 +405,7 @@ class DriveProxyApp:
             return
         response.raise_for_status()
         items = response.json().get("_embedded", {}).get("items", [])
-        files = [item for item in items if item.get("type") == "file" and item.get("name", "").lower().endswith(".json")]
+        files = [item for item in items if item.get("type") == "file" and item.get("name", "").lower().endswith((".json", ".mhtml"))]
         files.sort(key=lambda item: item.get("modified", ""), reverse=True)
         for item in files[keep:]:
             path = item.get("path")
