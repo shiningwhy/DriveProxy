@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var sharedUrl by mutableStateOf("")
@@ -59,6 +60,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
     var status by remember { mutableStateOf(if (connected) "Яндекс Диск авторизован" else "Требуется авторизация") }
     var sentCount by remember { mutableIntStateOf(prefs.sentCount) }
     var code by remember { mutableStateOf("") }
+    var pageResponse by remember { mutableStateOf<PageResponse?>(null) }
     var pageHtml by remember { mutableStateOf("") }
     var pageTitle by remember { mutableStateOf("") }
     var pageUrl by remember { mutableStateOf("") }
@@ -281,6 +283,40 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                if (pageResponse != null) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Ответ от ПК", style = MaterialTheme.typography.titleMedium)
+                            Text(pageResponse!!.url, style = MaterialTheme.typography.bodySmall)
+                            Text("HTTP ${pageResponse!!.statusCode}", style = MaterialTheme.typography.labelSmall)
+                            AndroidView(
+                                modifier = Modifier.fillMaxWidth().height(440.dp),
+                                factory = { viewContext ->
+                                    WebView(viewContext).apply {
+                                        settings.javaScriptEnabled = false
+                                        settings.domStorageEnabled = false
+                                        settings.allowFileAccess = false
+                                        settings.allowContentAccess = false
+                                        webViewClient = WebViewClient()
+                                    }
+                                },
+                                update = { webView ->
+                                    if (webView.tag != pageResponse!!.id) {
+                                        webView.tag = pageResponse!!.id
+                                        webView.loadDataWithBaseURL(
+                                            pageResponse!!.url,
+                                            pageResponse!!.html,
+                                            "text/html",
+                                            "UTF-8",
+                                            null
+                                        )
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
 
