@@ -22,6 +22,11 @@ import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -83,6 +88,8 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
     var restoreScrollY by remember { mutableIntStateOf(0) }
     var favoriteTitle by remember { mutableStateOf("") }
     var favoriteUrl by remember { mutableStateOf("") }
+    var renameIndex by remember { mutableIntStateOf(-1) }
+    var renameTitle by remember { mutableStateOf("") }
     var favorites by remember {
         mutableStateOf(runCatching {
             val a = JSONArray(prefs.favoritesJson)
@@ -153,56 +160,22 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
         Scaffold(
             topBar = { TopAppBar(title = { Text("Drive Proxy") }) },
             bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Language, null) }, label = { Text("Браузер") })
-                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Bookmarks, null) }, label = { Text("Избранное") })
-                    NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Настройки") })
+                NavigationBar(modifier = Modifier.height(58.dp), windowInsets = WindowInsets(0.dp)) {
+                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Language, null, modifier = Modifier.size(22.dp)) }, label = null)
+                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Flag, "Избранное", modifier = Modifier.size(22.dp)) }, label = null)
+                    NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Settings, null, modifier = Modifier.size(22.dp)) }, label = null)
                 }
             }
         ) { padding ->
             when (tab) {
                 0 -> {
                     Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        OutlinedTextField(
-                            value = url, onValueChange = { url = it },
-                            label = { Text("Адрес или поисковый запрос") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                enabled = active && connected && !busy && url.isNotBlank(),
-                                onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        sendUrl(url, nickname, prefs, onSent = { id, normalized ->
-                                            pendingId = id
-                                            prefs.pendingRequestId = id
-                                            sentCount = prefs.sentCount
-                                            url = normalized
-                                            status = "Запрос отправлен · ожидаю ответ…"
-                                        }, onError = { status = it })
-                                        busy = false
-                                    }
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) { Text(if (busy) "Отправка…" else "Открыть на ПК") }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             IconButton(
-                                enabled = active && connected && !busy && url.isNotBlank(),
-                                onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        sendUrl(url, nickname, prefs, onSent = { id, normalized ->
-                                            pendingId = id
-                                            prefs.pendingRequestId = id
-                                            sentCount = prefs.sentCount
-                                            url = normalized
-                                            status = "Повторный запрос отправлен · ожидаю обновлённую страницу…"
-                                        }, onError = { status = it })
-                                        busy = false
-                                    }
-                                }
-                            ) { Icon(Icons.Default.Refresh, contentDescription = "Обновить страницу") }
-                            OutlinedButton(
                                 enabled = url.isNotBlank(),
                                 onClick = {
                                     val normalized = toRequestUrl(url)
@@ -211,8 +184,44 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                         favoriteUrl = normalized
                                         tab = 1
                                     } else status = "Этот адрес уже в избранном"
-                                }
-                            ) { Text("☆") }
+                                },
+                                modifier = Modifier.size(38.dp)
+                            ) { Icon(Icons.Default.Flag, "Добавить в избранное", tint = MaterialTheme.colorScheme.primary) }
+                            OutlinedTextField(
+                                value = url, onValueChange = { url = it },
+                                placeholder = { Text("Адрес или поиск", maxLines = 1) },
+                                singleLine = true,
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                enabled = active && connected && !busy && url.isNotBlank(),
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        sendUrl(url, nickname, prefs, onSent = { id, normalized ->
+                                            pendingId = id; prefs.pendingRequestId = id; sentCount = prefs.sentCount
+                                            url = normalized; status = "Поиск отправлен на ПК · ожидаю ответ…"
+                                        }, onError = { status = it })
+                                        busy = false
+                                    }
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) { Icon(Icons.Default.Search, "Отправить на ПК") }
+                            IconButton(
+                                enabled = active && connected && !busy && pageUrl.isNotBlank(),
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        sendReload(pageUrl, nickname, prefs, onSent = { id ->
+                                            pendingId = id; prefs.pendingRequestId = id; sentCount = prefs.sentCount
+                                            status = "Обновление страницы запрошено на ПК…"
+                                        }, onError = { status = it })
+                                        busy = false
+                                    }
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) { Icon(Icons.Default.Refresh, "Обновить страницу") }
                         }
                         if (pendingId.isNotBlank()) {
                             Text("Ожидание ответа… проверка примерно каждые 0,75 секунды", style = MaterialTheme.typography.bodySmall)
@@ -406,11 +415,37 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                     ) { Text("Добавить адрес") }
                     HorizontalDivider()
                     if (favorites.isEmpty()) Text("Здесь будут храниться страницы и три ссылки для обновления подписок.")
-                    favorites.forEach { favorite ->
-                        Card(Modifier.fillMaxWidth()) {
+                    favorites.forEachIndexed { index, favorite ->
+                        var dragDistance by remember(index, favorites) { mutableFloatStateOf(0f) }
+                        Card(Modifier.fillMaxWidth().pointerInput(index, favorites) {
+                            detectDragGesturesAfterLongPress(
+                                onDragEnd = { dragDistance = 0f },
+                                onDragCancel = { dragDistance = 0f },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    dragDistance += amount.y
+                                    val threshold = 48.dp.toPx()
+                                    if (dragDistance > threshold && index < favorites.lastIndex) {
+                                        val next = favorites.toMutableList()
+                                        val item = next.removeAt(index); next.add(index + 1, item)
+                                        persistFavorites(next); dragDistance = 0f
+                                    } else if (dragDistance < -threshold && index > 0) {
+                                        val next = favorites.toMutableList()
+                                        val item = next.removeAt(index); next.add(index - 1, item)
+                                        persistFavorites(next); dragDistance = 0f
+                                    }
+                                }
+                            )
+                        }) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(favorite.title, style = MaterialTheme.typography.titleMedium)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(favorite.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { renameIndex = index; renameTitle = favorite.title }) {
+                                        Icon(Icons.Default.Edit, "Переименовать")
+                                    }
+                                }
                                 Text(favorite.url, style = MaterialTheme.typography.bodySmall)
+                                Text("Удерживай и перетаскивай для сортировки", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         enabled = active && connected && !busy,
@@ -490,7 +525,39 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                 }
             }
         }
+        if (renameIndex in favorites.indices) {
+            AlertDialog(
+                onDismissRequest = { renameIndex = -1 },
+                title = { Text("Переименовать адрес") },
+                text = { OutlinedTextField(value = renameTitle, onValueChange = { renameTitle = it }, singleLine = true, label = { Text("Название") }) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val updated = favorites.toMutableList()
+                        updated[renameIndex] = updated[renameIndex].copy(title = renameTitle.trim().ifBlank { updated[renameIndex].url })
+                        persistFavorites(updated); renameIndex = -1
+                    }) { Text("Сохранить") }
+                },
+                dismissButton = { TextButton(onClick = { renameIndex = -1 }) { Text("Отмена") } }
+            )
+        }
     }
+}
+
+private suspend fun sendReload(
+    pageUrl: String, nickname: String, prefs: AppPrefs,
+    onSent: (String) -> Unit, onError: (String) -> Unit
+) {
+    try {
+        require(prefs.token.isNotBlank()) { "Сначала подключи Яндекс Диск в настройках" }
+        val cleanNick = nickname.trim()
+        require(cleanNick.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}")) && cleanNick != "." && cleanNick != "..") { "Некорректное имя папки на Диске" }
+        val id = RequestIds.next()
+        val payload = JSONObject().put("id", id).put("action", "reload").put("url", pageUrl)
+            .put("created_at", System.currentTimeMillis() / 1000).put("source", "android").toString(2)
+        YandexDisk.uploadRequest(prefs.token, cleanNick, id, payload)
+        prefs.sentCount = prefs.sentCount + 1
+        onSent(id)
+    } catch (e: Exception) { onError("Не удалось обновить страницу: ${e.message}") }
 }
 
 private suspend fun sendTap(
