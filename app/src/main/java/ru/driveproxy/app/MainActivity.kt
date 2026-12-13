@@ -197,7 +197,12 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                 webViewClient = WebViewClient()
                             }
                         },
-                        update = { it.loadDataWithBaseURL(pageUrl, pageHtml, "text/html", "UTF-8", null) },
+                        update = {
+                            if (it.tag != pageHtml) {
+                                it.tag = pageHtml
+                                it.loadDataWithBaseURL(pageUrl, pageHtml, "text/html", "UTF-8", null)
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().height(420.dp)
                     )
                 }
@@ -275,7 +280,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                 }
 
                 Text(
-                    "Пока это тестовая версия доставки запросов. Получение ответов от ПК и автоматический режим будут добавлены следующим этапом.",
+                    "Тестовая версия: ПК возвращает статический HTML. Скрипты сайта пока отключены, поэтому интерактивность ограничена.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
