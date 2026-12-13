@@ -346,7 +346,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                 }
 
                 Text(
-                    "Тестовая версия: ПК возвращает статический HTML. Скрипты сайта пока отключены, поэтому интерактивность ограничена.",
+                    "ПК возвращает текстовые ответы (TXT, JSON, XML и другие), а HTML открывается в просмотрщике. Для текстовых файлов доступны копирование и сохранение.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
