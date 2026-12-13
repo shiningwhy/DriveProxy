@@ -1,0 +1,215 @@
+import base64
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import threading
+import time
+import tkinter as tk
+import urllib.parse
+import webbrowser
+from pathlib import Path
+from tkinter import messagebox, ttk
+
+import requests
+
+API = "https://cloud-api.yandex.net/v1/disk"
+REDIRECT = "https://oauth.yandex.ru/verification_code"
+POLL_SECONDS = 5
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+class DriveProxyApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Drive Proxy — ПК-клиент")
+        self.root.geometry("680x520")
+        self.root.minsize(580, 420)
+        self.token = ""
+        self.running = False
+        self.worker = None
+        self.seen = set()
+        self.session = requests.Session()
+        self.profile = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "DriveProxy" / "ChromiumProfile"
+        self.profile.mkdir(parents=True, exist_ok=True)
+
+        frame = ttk.Frame(root, padding=16)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Drive Proxy", font=("Segoe UI", 18, "bold")).pack(anchor="w")
+        ttk.Label(frame, text="Подключение к Яндекс Диску и получение URL с телефона").pack(anchor="w", pady=(0, 14))
+
+        row = ttk.Frame(frame)
+        row.pack(fill="x")
+        ttk.Label(row, text="Client ID Яндекс OAuth:").pack(side="left")
+        self.client_id = tk.StringVar()
+        self.client_entry = ttk.Entry(frame, textvariable=self.client_id)
+        self.client_entry.pack(fill="x", pady=(4, 8))
+        ttk.Button(frame, text="Авторизовать Яндекс Диск", command=self.authorize).pack(anchor="w")
+
+        ttk.Separator(frame).pack(fill="x", pady=14)
+        self.status = tk.StringVar(value="Не подключено")
+        ttk.Label(frame, textvariable=self.status, font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.toggle = ttk.Button(frame, text="Запустить получение запросов", command=self.toggle_worker, state="disabled")
+        self.toggle.pack(anchor="w", pady=10)
+
+        ttk.Label(frame, text="Журнал").pack(anchor="w")
+        self.log_box = tk.Text(frame, height=14, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log_box.pack(fill="both", expand=True, pady=(4, 0))
+        self.log("Клиент готов. Укажи Client ID, затем авторизуй Яндекс Диск.")
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def log(self, text):
+        stamp = time.strftime("%H:%M:%S")
+        def add():
+            self.log_box.configure(state="normal")
+            self.log_box.insert("end", f"[{stamp}] {text}\n")
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+        self.root.after(0, add)
+
+    def set_status(self, text):
+        self.root.after(0, lambda: self.status.set(text))
+
+    def authorize(self):
+        cid = self.client_id.get().strip()
+        if not cid:
+            messagebox.showwarning("Drive Proxy", "Сначала укажи Client ID.")
+            return
+        verifier = b64url(secrets.token_bytes(32))
+        challenge = b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+        self._verifier = verifier
+        params = {
+            "response_type": "code",
+            "client_id": cid,
+            "redirect_uri": REDIRECT,
+            "scope": "cloud_api:disk.app_folder",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "force_confirm": "yes",
+        }
+        webbrowser.open("https://oauth.yandex.ru/authorize?" + urllib.parse.urlencode(params))
+        code = tk.simpledialog.askstring(
+            "Код Яндекса",
+            "Подтверди доступ в открывшемся браузере, скопируй код со страницы Яндекса и вставь его сюда:"
+        )
+        if not code:
+            self.log("Авторизация отменена.")
+            return
+        try:
+            response = self.session.post(
+                "https://oauth.yandex.ru/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code.strip(),
+                    "client_id": cid,
+                    "redirect_uri": REDIRECT,
+                    "code_verifier": verifier,
+                },
+                timeout=25,
+            )
+            data = response.json()
+            if not response.ok or not data.get("access_token"):
+                raise RuntimeError(data.get("error_description") or data.get("error") or response.text)
+            self.token = data["access_token"]
+            self.toggle.configure(state="normal")
+            self.set_status("Яндекс Диск подключён · ник: driveproxy")
+            self.log("Авторизация успешна. Токен хранится только в памяти этой программы.")
+        except Exception as exc:
+            messagebox.showerror("Ошибка авторизации", str(exc))
+            self.log(f"Ошибка авторизации: {exc}")
+
+    def api(self, method, path, **kwargs):
+        headers = kwargs.pop("headers", {})
+        headers["Authorization"] = "OAuth " + self.token
+        return self.session.request(method, API + path, headers=headers, timeout=30, **kwargs)
+
+    def toggle_worker(self):
+        if self.running:
+            self.running = False
+            self.toggle.configure(text="Запустить получение запросов")
+            self.set_status("Остановлено")
+            self.log("Получение запросов остановлено.")
+        else:
+            self.running = True
+            self.toggle.configure(text="Остановить")
+            self.set_status("Ожидание запросов…")
+            self.log("Запущен опрос папки раз в 5 секунд.")
+            self.worker = threading.Thread(target=self.poll_loop, daemon=True)
+            self.worker.start()
+
+    def poll_loop(self):
+        folder = "app:/DriveProxy/driveproxy/requests"
+        while self.running:
+            try:
+                response = self.api("GET", "/resources", params={"path": folder, "limit": 100, "sort": "name"})
+                if response.status_code == 404:
+                    self.log("Папка запросов пока не найдена. Отправь URL из Android-приложения.")
+                else:
+                    response.raise_for_status()
+                    items = response.json().get("_embedded", {}).get("items", [])
+                    for item in items:
+                        if not self.running:
+                            break
+                        if item.get("type") != "file" or not item.get("name", "").lower().endswith(".json"):
+                            continue
+                        path = item.get("path")
+                        if not path or path in self.seen:
+                            continue
+                        self.seen.add(path)
+                        self.process_request(path, item.get("name", "request.json"))
+            except Exception as exc:
+                self.log(f"Ошибка проверки Диска: {exc}")
+                self.set_status("Ошибка связи — повтор через несколько секунд")
+            time.sleep(POLL_SECONDS)
+
+    def process_request(self, path, filename):
+        try:
+            response = self.api("GET", "/resources/download", params={"path": path})
+            response.raise_for_status()
+            href = response.json()["href"]
+            data_response = self.session.get(href, timeout=30)
+            data_response.raise_for_status()
+            payload = data_response.json()
+            url = payload.get("url", "")
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError("В JSON нет корректного HTTP(S)-адреса.")
+            self.log(f"Получен запрос: {url}")
+            self.open_chromium(url)
+            self.set_status("Открыт URL: " + url[:70])
+        except Exception as exc:
+            self.log(f"Не удалось обработать {filename}: {exc}")
+
+    def open_chromium(self, url):
+        candidates = [
+            os.path.join(os.getenv("PROGRAMFILES", r"C:\Program Files"), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.getenv("PROGRAMFILES", r"C:\Program Files"), "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+        ]
+        browser = next((p for p in candidates if p and os.path.isfile(p)), None)
+        if browser:
+            subprocess.Popen([browser, f"--user-data-dir={self.profile}", "--new-window", url])
+        else:
+            self.log("Chrome/Edge не найден. Открываю URL в браузере Windows по умолчанию.")
+            webbrowser.open(url)
+
+    def close(self):
+        self.running = False
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    import tkinter.simpledialog
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista")
+    except tk.TclError:
+        pass
+    app = DriveProxyApp(root)
+    root.mainloop()
