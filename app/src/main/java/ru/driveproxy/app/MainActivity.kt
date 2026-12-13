@@ -3,6 +3,8 @@ package ru.driveproxy.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -16,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -56,6 +59,9 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
     var status by remember { mutableStateOf(if (connected) "Яндекс Диск авторизован" else "Требуется авторизация") }
     var sentCount by remember { mutableIntStateOf(prefs.sentCount) }
     var code by remember { mutableStateOf("") }
+    var pageHtml by remember { mutableStateOf("") }
+    var pageTitle by remember { mutableStateOf("") }
+    var pageUrl by remember { mutableStateOf("") }
 
     LaunchedEffect(incomingSharedUrl) {
         if (incomingSharedUrl.isNotBlank()) {
@@ -161,6 +167,41 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                 ) { Text(if (busy) "Обработка…" else "Подтвердить код") }
 
                 HorizontalDivider()
+                Button(
+                    enabled = connected && !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            runCatching { YandexDisk.downloadLatestResponse(prefs.token, nickname.trim()) }
+                                .onSuccess {
+                                    pageHtml = it.html
+                                    pageTitle = it.title
+                                    pageUrl = it.url
+                                    status = "Получен ответ от ПК: ${it.id}"
+                                }
+                                .onFailure { status = "Не удалось получить ответ: ${it.message}" }
+                            busy = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (busy) "Получение…" else "Получить ответ от ПК") }
+
+                if (pageHtml.isNotBlank()) {
+                    Text(pageTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(pageUrl, style = MaterialTheme.typography.bodySmall)
+                    AndroidView(
+                        factory = { viewContext ->
+                            WebView(viewContext).apply {
+                                settings.javaScriptEnabled = false
+                                settings.domStorageEnabled = false
+                                webViewClient = WebViewClient()
+                            }
+                        },
+                        update = { it.loadDataWithBaseURL(pageUrl, pageHtml, "text/html", "UTF-8", null) },
+                        modifier = Modifier.fillMaxWidth().height(420.dp)
+                    )
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
