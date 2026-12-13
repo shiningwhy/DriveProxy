@@ -34,6 +34,7 @@ class DriveProxyApp:
         self.running = False
         self.worker = None
         self.seen = set()
+        self.started_at = int(time.time())
         self.session = requests.Session()
         self.profile = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "DriveProxy" / "ChromiumProfile"
         self.profile.mkdir(parents=True, exist_ok=True)
@@ -174,6 +175,10 @@ class DriveProxyApp:
             data_response.raise_for_status()
             payload = data_response.json()
             request_id = str(payload.get("id") or Path(filename).stem)
+            created_at = int(payload.get("created_at") or 0)
+            if created_at and created_at < self.started_at:
+                self.log(f"Пропускаю старый запрос {filename}, созданный до запуска клиента.")
+                return
             url = payload.get("url", "")
             parsed = urllib.parse.urlparse(url)
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
