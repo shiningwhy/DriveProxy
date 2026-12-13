@@ -80,6 +80,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
     var pageTitle by remember { mutableStateOf("") }
     var pageUrl by remember { mutableStateOf("") }
     var pageArchivePath by remember { mutableStateOf("") }
+    var restoreScrollY by remember { mutableIntStateOf(0) }
     var favoriteTitle by remember { mutableStateOf("") }
     var favoriteUrl by remember { mutableStateOf("") }
     var favorites by remember {
@@ -238,6 +239,9 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                     settings.allowContentAccess = false
                                                     isVerticalScrollBarEnabled = true
                                                     webViewClient = object : WebViewClient() {
+                                                        override fun onPageFinished(view: WebView, finishedUrl: String?) {
+                                                            if (restoreScrollY > 0) view.post { view.scrollTo(0, restoreScrollY) }
+                                                        }
                                                         override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                                                             val target = request.url.toString()
                                                             val scheme = request.url.scheme?.lowercase()
@@ -283,6 +287,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                                             hit.extra?.startsWith("http", ignoreCase = true) == true
                                                                         if (!externalAnchor && !busy && pendingId.isBlank()) {
                                                                             busy = true
+                                                                            restoreScrollY = view.scrollY
                                                                             scope.launch {
                                                                                 sendTap(pageUrl, tapX, tapY, remoteScroll, nickname, prefs,
                                                                                     onSent = { id ->
