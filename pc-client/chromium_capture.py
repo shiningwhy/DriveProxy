@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import shutil
@@ -89,20 +90,44 @@ def capture_page(browser, url, user_agent):
                 pass
             except websocket.WebSocketConnectionClosedException:
                 raise RuntimeError("Соединение с Chromium завершилось до снимка.")
-        snapshot = cdp("Page.captureSnapshot", {"format": "mhtml"}, wait=35)
-        archive = snapshot.get("data", "")
-        if not archive or "MIME-Version:" not in archive[:500]:
-            raise RuntimeError("Chromium вернул пустой или некорректный MHTML-снимок.")
         frame_tree = cdp("Page.getFrameTree")
         main_frame = frame_tree.get("frameTree", {}).get("frame", {})
         final_url = main_frame.get("url") or url
+        main_frame_id = main_frame.get("id")
+        main_document = next((
+            event for event in reversed(events)
+            if event.get("method") == "Network.responseReceived"
+            and event.get("params", {}).get("type") == "Document"
+            and event.get("params", {}).get("frameId") == main_frame_id
+        ), None)
         title = ""
         try:
             title = cdp("Runtime.evaluate", {"expression": "document.title", "returnByValue": True}) \
                 .get("result", {}).get("value", "")
         except Exception:
             pass
-        return {"archive": archive.encode("utf-8"), "url": final_url, "title": title}
+        if main_document:
+            response_info = main_document.get("params", {}).get("response", {})
+            mime = (response_info.get("mimeType") or "").lower()
+            if mime.startswith(("text/plain", "application/json", "application/xml", "text/xml",
+                                "application/javascript", "text/csv")):
+                body_result = cdp("Network.getResponseBody", {
+                    "requestId": main_document["params"]["requestId"]
+                }, wait=20)
+                body = body_result.get("body", "")
+                raw = base64.b64decode(body) if body_result.get("base64Encoded") else body.encode("utf-8")
+                return {
+                    "kind": "text", "text": raw.decode("utf-8", errors="replace"),
+                    "content_type": response_info.get("mimeType", "text/plain"),
+                    "status_code": response_info.get("status", 200),
+                    "url": final_url, "title": title,
+                }
+        snapshot = cdp("Page.captureSnapshot", {"format": "mhtml"}, wait=35)
+        archive = snapshot.get("data", "")
+        if not archive or "MIME-Version:" not in archive[:500]:
+            raise RuntimeError("Chromium вернул пустой или некорректный MHTML-снимок.")
+        return {"kind": "archive", "archive": archive.encode("utf-8"),
+                "url": final_url, "title": title}
     finally:
         if ws:
             try:
