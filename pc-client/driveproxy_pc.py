@@ -190,60 +190,39 @@ class DriveProxyApp:
             self.log(f"Не удалось обработать {filename}: {exc}")
 
     def capture_and_upload_response(self, request_id, url):
-        mobile_ua = (
-            "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/131.0.0.0 Mobile Safari/537.36"
-        )
+        # Web pages are fetched by Chromium FIRST. Do not prefetch HTML with requests:
+        # requests may bypass a browser-only VPN/proxy and return a different IP error.
         page = None
         raw = b""
         content_type = "text/html; charset=utf-8"
         final_url = url
         status_code = 200
         try:
-            # Try a normal mobile-UA request first (useful for text files and simple pages).
-            # Do not stop on HTTP errors: some sites only work when loaded by Chromium.
-            try:
+            browser = self.find_browser()
+            if not browser:
+                raise RuntimeError("Chrome/Edge не найден для фоновой загрузки страницы.")
+
+            rendered = self.capture_rendered_html(browser, url)
+            if rendered:
+                raw = rendered.encode("utf-8")
+                content_type = "text/html; charset=utf-8"
+                self.log(f"Страница получена непосредственно Chromium ({len(raw)} байт); requests для HTML не использовался.")
+            else:
+                # Fallback is retained for direct text files/downloads when Chromium
+                # does not produce an HTML document. It is not used to replace a
+                # successful browser capture.
+                self.log("Chromium не вернул HTML; пробую прямую загрузку как резервный вариант.")
                 page = self.session.get(
                     url,
-                    headers={"User-Agent": mobile_ua, "Accept": "text/html,application/xhtml+xml,application/json,text/plain,*/*"},
+                    headers={"Accept": "text/html,application/xhtml+xml,application/json,text/plain,*/*"},
                     timeout=45,
                     allow_redirects=True,
                 )
+                page.raise_for_status()
                 final_url = page.url
                 status_code = page.status_code
                 content_type = page.headers.get("Content-Type", "application/octet-stream")
                 raw = page.content
-            except requests.RequestException as exc:
-                self.log(f"Прямой запрос не удался; пробую Chromium: {exc}")
-
-            mime = content_type.split(";", 1)[0].strip().lower()
-            is_html = (
-                page is None
-                or mime in ("text/html", "application/xhtml+xml")
-                or "html" in mime
-                or (page is not None and page.status_code >= 400)
-            )
-
-            if is_html:
-                browser = self.find_browser()
-                if not browser:
-                    raise RuntimeError("Chrome/Edge не найден для фоновой загрузки страницы.")
-                rendered = self.capture_rendered_html(browser, final_url)
-                if rendered:
-                    raw = rendered.encode("utf-8")
-                    content_type = "text/html; charset=utf-8"
-                    mime = "text/html"
-                    self.log(f"Получен DOM мобильной страницы Chromium ({len(raw)} байт).")
-                elif page is None or (page is not None and page.status_code >= 400):
-                    if page is not None:
-                        page.raise_for_status()
-                    raise RuntimeError("Chromium не смог получить содержимое страницы.")
-                else:
-                    self.log("Chromium не вернул готовую страницу; использую исходный HTML.")
-
-            if page is not None and page.status_code >= 400 and not is_html:
-                page.raise_for_status()
 
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ValueError("Ответ слишком большой (лимит 20 МБ).")
@@ -273,7 +252,7 @@ class DriveProxyApp:
                 ".txt", ".json", ".xml", ".yaml", ".yml", ".csv", ".conf",
                 ".list", ".md", ".html", ".htm", ".js", ".css", ".ini", ".log",
             }
-            is_text = mime.startswith(textual_mimes) or extension in textual_extensions
+            is_text = mime.startswith(textual_mimes) or extension in textual_extensions or "html" in mime
             if not is_text:
                 raise ValueError(f"Пока поддерживаются текстовые ответы, получен тип {content_type}.")
             charset = "utf-8" if "html" in mime else ((page.encoding if page is not None else None) or "utf-8")
