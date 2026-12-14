@@ -98,17 +98,26 @@ class ChromiumSession:
         self.cdp("Page.reload", {"ignoreCache": False})
         self._wait_for_network_quiet(timeout=12.0, quiet=1.0)
 
-    def tap(self, x, y, scroll_y=0):
-        """Replay a tap against the live remote page at mobile viewport coordinates."""
+    def tap(self, x, y, scroll_viewports=0):
+        """Replay a tap using normalized screen coordinates, independent of device dimensions."""
+        metrics = self.cdp("Runtime.evaluate", {
+            "expression": "({width: window.innerWidth, height: window.innerHeight})",
+            "returnByValue": True
+        }).get("result", {}).get("value", {})
+        width = max(1, float(metrics.get("width", 412)))
+        height = max(1, float(metrics.get("height", 915)))
+        viewport_scroll = max(0, float(scroll_viewports)) * height
         self.cdp("Runtime.evaluate", {
-            "expression": f"window.scrollTo(0, {max(0, float(scroll_y))})"
+            "expression": f"window.scrollTo(0, {viewport_scroll:.4f})"
         })
+        px = min(width, max(0, float(x) * width))
+        py = min(height, max(0, float(y) * height))
         self.cdp("Input.dispatchMouseEvent", {
-            "type": "mousePressed", "x": float(x), "y": float(y),
+            "type": "mousePressed", "x": px, "y": py,
             "button": "left", "clickCount": 1
         })
         self.cdp("Input.dispatchMouseEvent", {
-            "type": "mouseReleased", "x": float(x), "y": float(y),
+            "type": "mouseReleased", "x": px, "y": py,
             "button": "left", "clickCount": 1
         })
 
