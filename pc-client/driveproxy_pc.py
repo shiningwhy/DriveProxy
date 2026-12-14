@@ -47,6 +47,9 @@ class DriveProxyApp:
         style.map("TButton", background=[("active", "#41495a"), ("disabled", "#252832")], foreground=[("disabled", "#777d8a")])
         style.configure("TEntry", fieldbackground="#252832", foreground="#f2f3f7", insertcolor="#f2f3f7", borderwidth=0, padding=(10, 9), relief="flat")
         style.configure("TSeparator", background="#343945")
+        style.configure("TButton", font=("Segoe UI", 10), padding=(16, 9), relief="flat")
+        style.map("TButton", relief=[("pressed", "flat"), ("active", "flat")])
+        self._round_window_corners()
 
         self.token = ""
         self.running = False
@@ -180,10 +183,7 @@ class DriveProxyApp:
             "force_confirm": "yes",
         }
         webbrowser.open("https://oauth.yandex.ru/authorize?" + urllib.parse.urlencode(params))
-        code = tk.simpledialog.askstring(
-            "Код Яндекса",
-            "Подтверди доступ в открывшемся браузере, скопируй код со страницы Яндекса и вставь его сюда:"
-        )
+        code = self.ask_authorization_code()
         if not code:
             self.log("Авторизация отменена.")
             return
@@ -209,6 +209,73 @@ class DriveProxyApp:
         except Exception as exc:
             messagebox.showerror("Ошибка авторизации", str(exc))
             self.log(f"Ошибка авторизации: {exc}")
+
+
+    def _round_window_corners(self):
+        """Apply rounded top-level corners on Windows using the native window region."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            def apply(_event=None):
+                self.root.update_idletasks()
+                width, height = self.root.winfo_width(), self.root.winfo_height()
+                if width < 40 or height < 40:
+                    return
+                region = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, width + 1, height + 1, 26, 26)
+                ctypes.windll.user32.SetWindowRgn(self.root.winfo_id(), region, True)
+            self.root.after(150, apply)
+            self.root.bind("<Configure>", lambda event: self.root.after_idle(apply), add="+")
+        except Exception:
+            pass
+
+    def ask_authorization_code(self):
+        """Dark modal dialog replacing Tk's default white askstring window."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Код Яндекса")
+        dialog.configure(bg="#17191f")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        dialog.geometry("440x230")
+        dialog.grab_set()
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - 440) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - 230) // 2
+        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        result = {"value": None}
+        panel = tk.Frame(dialog, bg="#20232b", padx=22, pady=20,
+                         highlightthickness=1, highlightbackground="#343945")
+        panel.pack(fill="both", expand=True, padx=10, pady=10)
+        tk.Label(panel, text="Введи код авторизации", bg="#20232b", fg="#f2f3f7",
+                 font=("Segoe UI", 14, "bold")).pack(anchor="w")
+        tk.Label(panel, text="Скопируй код со страницы Яндекса и вставь его сюда.",
+                 bg="#20232b", fg="#b8bdc9", font=("Segoe UI", 9),
+                 wraplength=370, justify="left").pack(anchor="w", pady=(8, 14))
+        value = tk.StringVar()
+        shell = tk.Frame(panel, bg="#343945", padx=1, pady=1)
+        shell.pack(fill="x")
+        entry = tk.Entry(shell, textvariable=value, bg="#252832", fg="#f2f3f7",
+                         insertbackground="#f2f3f7", relief="flat", bd=0,
+                         font=("Segoe UI", 11))
+        entry.pack(fill="x", ipady=8, padx=7)
+        entry.focus_set()
+        buttons = tk.Frame(panel, bg="#20232b")
+        buttons.pack(fill="x", pady=(16, 0))
+        def finish(accepted):
+            result["value"] = value.get().strip() if accepted else None
+            dialog.destroy()
+        tk.Button(buttons, text="Отмена", command=lambda: finish(False),
+                  bg="#303541", fg="#e7e9ef", activebackground="#41495a",
+                  relief="flat", bd=0, padx=16, pady=8,
+                  font=("Segoe UI", 9), cursor="hand2").pack(side="right", padx=(8, 0))
+        tk.Button(buttons, text="Продолжить", command=lambda: finish(True),
+                  bg="#315b91", fg="#ffffff", activebackground="#3d6eaa",
+                  relief="flat", bd=0, padx=16, pady=8,
+                  font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side="right")
+        dialog.bind("<Return>", lambda _e: finish(True))
+        dialog.bind("<Escape>", lambda _e: finish(False))
+        dialog.wait_window()
+        return result["value"]
 
     def api(self, method, path, **kwargs):
         headers = kwargs.pop("headers", {})
@@ -280,8 +347,8 @@ class DriveProxyApp:
                 x = float(payload.get("x", -1))
                 y = float(payload.get("y", -1))
                 scroll_y = float(payload.get("scroll_y", 0))
-                if not (0 <= x <= 412 and 0 <= y <= 915 and 0 <= scroll_y <= 1000000):
-                    raise ValueError("Некорректные координаты удалённого нажатия.")
+                if not (0 <= x <= 1 and 0 <= y <= 1 and 0 <= scroll_y <= 1000000):
+                    raise ValueError("Некорректные относительные координаты удалённого нажатия.")
                 url = payload.get("url", "")
                 self.log(f"Удалённое нажатие: x={x:.0f}, y={y:.0f}")
                 self.set_status("Выполняю действие на удалённой странице…")
@@ -333,7 +400,10 @@ class DriveProxyApp:
                     self.log("Восстанавливаю страницу в Chromium и загружаю её заново…")
                     captured = self.capture_session.capture(url, load_lazy=True)
             elif action is not None:
-                self.log("Передаю нажатие в открытый Chromium…")
+                if self.capture_last_url != url:
+                    self.log("Адрес страницы изменился — синхронизирую вкладку Chromium…")
+                    self.capture_session.capture(url, load_lazy=True)
+                self.log("Передаю нажатие по относительным координатам мобильного viewport…")
                 self.capture_session.tap(action["x"], action["y"], action.get("scroll_y", 0))
                 captured = self.capture_session.capture()
             else:
@@ -522,11 +592,6 @@ class DriveProxyApp:
 
 
 if __name__ == "__main__":
-    import tkinter.simpledialog
     root = tk.Tk()
-    try:
-        ttk.Style().theme_use("vista")
-    except tk.TclError:
-        pass
     app = DriveProxyApp(root)
     root.mainloop()
