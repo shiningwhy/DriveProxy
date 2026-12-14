@@ -349,9 +349,10 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                                 val dx = event.x - downX
                                                                 val dy = event.y - downY
                                                                 if (dx * dx + dy * dy < 400f && !busy && pendingId.isBlank()) {
-                                                                    val tapX = (event.x * 412f / view.width.coerceAtLeast(1)).coerceIn(0f, 412f)
-                                                                    val tapY = (event.y * 915f / view.height.coerceAtLeast(1)).coerceIn(0f, 915f)
-                                                                    val remoteScroll = (view.scrollY * 915f / view.height.coerceAtLeast(1)).coerceAtLeast(0f)
+                                                                    // Normalized coordinates are mapped to Chromium's actual viewport on the PC.
+                                                                    val tapX = (event.x / view.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                                    val tapY = (event.y / view.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                                    val remoteScroll = (view.scrollY.toFloat() / view.height.coerceAtLeast(1)).coerceAtLeast(0f)
                                                                     view.postDelayed({
                                                                         val hit = (view as WebView).hitTestResult
                                                                         val externalAnchor = hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE &&
