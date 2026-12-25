@@ -125,15 +125,15 @@ class ChromiumSession:
         expression = """(async () => {
           const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
           let previousHeight = 0;
-          for (let i = 0; i < 16; i++) {
+          for (let i = 0; i < 12; i++) {
             const height = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
             if (i > 1 && height <= previousHeight && window.scrollY + window.innerHeight >= height) break;
             previousHeight = height;
             window.scrollTo(0, Math.min(window.scrollY + Math.max(window.innerHeight * 0.82, 500), height));
-            await wait(260);
+            await wait(160);
           }
           window.scrollTo(0, 0);
-          await wait(450);
+          await wait(250);
           return true;
         })()"""
         try:
@@ -144,7 +144,7 @@ class ChromiumSession:
         except Exception:
             pass
 
-    def _wait_for_network_quiet(self, timeout=5.0, quiet=0.8):
+    def _wait_for_network_quiet(self, timeout=3.0, quiet=0.5):
         deadline = time.monotonic() + timeout
         last_activity = time.monotonic()
         while time.monotonic() < deadline:
@@ -165,7 +165,7 @@ class ChromiumSession:
             self.cdp("Page.navigate", {"url": url})
         # Wait for load and a short network-idle window instead of a fixed 18 seconds.
         # A hard limit prevents analytics or long polling from holding the request forever.
-        deadline = time.monotonic() + 12
+        deadline = time.monotonic() + 9
         # The load event may have arrived while waiting for Page.navigate's response.
         loaded = (not url) or any(event.get("method") == "Page.loadEventFired" for event in self.events)
         last_network_activity = time.monotonic()
@@ -173,7 +173,7 @@ class ChromiumSession:
             try:
                 message = json.loads(self.ws.recv())
             except websocket.WebSocketTimeoutException:
-                if loaded and time.monotonic() - last_network_activity >= 1.25:
+                if loaded and time.monotonic() - last_network_activity >= 0.75:
                     break
                 continue
             if "method" not in message:
