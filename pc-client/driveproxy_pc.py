@@ -346,24 +346,33 @@ class DriveProxyApp:
             elif payload.get("action") == "tap":
                 x = float(payload.get("x", -1))
                 y = float(payload.get("y", -1))
+                scroll_x = float(payload.get("scroll_x", 0))
                 scroll_y = float(payload.get("scroll_y", 0))
-                # Accept both the current normalized protocol and older APKs
-                # that still send 412x915 CSS-pixel coordinates.
-                if x > 1 or y > 1:
-                    if not (0 <= x <= 412 and 0 <= y <= 915):
-                        raise ValueError("Координаты старого клиента выходят за пределы экрана 412×915.")
-                    x /= 412.0
-                    y /= 915.0
-                    scroll_y /= 915.0
-                if not (0 <= x <= 1 and 0 <= y <= 1 and 0 <= scroll_y <= 1000000):
-                    raise ValueError(
-                        f"Некорректные координаты нажатия (x={x:.3f}, y={y:.3f}, scroll={scroll_y:.2f})."
-                    )
+                viewport_width = float(payload.get("viewport_width", 0))
+                if payload.get("coordinate_space") == "css" and viewport_width > 1:
+                    if not (0 <= x <= viewport_width and 0 <= y <= 100000
+                            and 0 <= scroll_x <= 10000000 and 0 <= scroll_y <= 10000000
+                            and 100 <= viewport_width <= 2000):
+                        raise ValueError("CSS-координаты нажатия выходят за допустимые пределы.")
+                else:
+                    # Compatibility with older Android builds.
+                    if x > 1 or y > 1:
+                        if not (0 <= x <= 412 and 0 <= y <= 915):
+                            raise ValueError("Координаты старого клиента выходят за пределы экрана 412×915.")
+                        x /= 412.0
+                        y /= 915.0
+                        scroll_y /= 915.0
+                    if not (0 <= x <= 1 and 0 <= y <= 1 and 0 <= scroll_y <= 1000000):
+                        raise ValueError(
+                            f"Некорректные координаты нажатия (x={x:.3f}, y={y:.3f}, scroll={scroll_y:.2f})."
+                        )
                 payload["x"] = x
                 payload["y"] = y
+                payload["scroll_x"] = scroll_x
                 payload["scroll_y"] = scroll_y
+                payload["viewport_width"] = viewport_width
                 url = payload.get("url", "")
-                self.log(f"Удалённое нажатие: x={x:.0f}, y={y:.0f}")
+                self.log(f"Удалённое нажатие: x={x:.1f}, y={y:.1f}, viewport={viewport_width:.1f}")
                 self.set_status("Выполняю действие на удалённой странице…")
                 self.capture_and_upload_response(request_id, url, action=payload)
             else:
@@ -417,7 +426,10 @@ class DriveProxyApp:
                     self.log("Адрес страницы изменился — синхронизирую вкладку Chromium…")
                     self.capture_session.capture(url, load_lazy=True)
                 self.log("Передаю нажатие по относительным координатам мобильного viewport…")
-                self.capture_session.tap(action["x"], action["y"], action.get("scroll_y", 0))
+                self.capture_session.tap(
+                    action["x"], action["y"], action.get("scroll_x", 0),
+                    action.get("scroll_y", 0), action.get("viewport_width", 0)
+                )
                 captured = self.capture_session.capture()
             else:
                 self.log("Загружаю страницу в уже запущенном Chromium…")
