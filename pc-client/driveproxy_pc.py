@@ -347,8 +347,19 @@ class DriveProxyApp:
                 x = float(payload.get("x", -1))
                 y = float(payload.get("y", -1))
                 scroll_y = float(payload.get("scroll_y", 0))
+                # Accept both the current normalized protocol and older APKs
+                # that still send 412x915 CSS-pixel coordinates.
+                if 1 < x <= 412 and 1 < y <= 915:
+                    x /= 412.0
+                    y /= 915.0
+                    scroll_y /= 915.0
                 if not (0 <= x <= 1 and 0 <= y <= 1 and 0 <= scroll_y <= 1000000):
-                    raise ValueError("Некорректные относительные координаты удалённого нажатия.")
+                    raise ValueError(
+                        f"Некорректные координаты нажатия (x={x:.3f}, y={y:.3f}, scroll={scroll_y:.2f})."
+                    )
+                payload["x"] = x
+                payload["y"] = y
+                payload["scroll_y"] = scroll_y
                 url = payload.get("url", "")
                 self.log(f"Удалённое нажатие: x={x:.0f}, y={y:.0f}")
                 self.set_status("Выполняю действие на удалённой странице…")
