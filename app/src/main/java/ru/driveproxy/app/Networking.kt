@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -142,24 +147,72 @@ object YandexDisk {
         val contentType = json.optString("content_type", "text/html")
         var archiveLocalPath: String? = null
         if (contentType.contains("mimearchive", ignoreCase = true)) {
-            val archivePath = json.optString("archive_path")
-            require(archivePath.startsWith("app:/DriveProxy/")) { "Некорректный путь архива на Диске" }
-            val archiveHref = http.newCall(
-                Request.Builder().url("$API/resources/download?path=${enc(archivePath)}")
-                    .header("Authorization", "OAuth $token").get().build()
-            ).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) error(parseError(body, "Не удалось получить ссылку на архив (${response.code})"))
-                JSONObject(body).getString("href")
-            }
-            val archiveBytes = http.newCall(Request.Builder().url(archiveHref).get().build()).execute().use { response ->
-                if (!response.isSuccessful) error("Ошибка скачивания архива: HTTP ${response.code}")
-                val bytes = response.body?.bytes() ?: ByteArray(0)
-                require(bytes.isNotEmpty() && bytes.size <= 20 * 1024 * 1024) { "Архив пуст или превышает 20 МБ" }
-                bytes
-            }
+            val started = System.nanoTime()
             val archiveFile = File(context.cacheDir, "driveproxy-${requestId}.mhtml")
-            archiveFile.writeBytes(archiveBytes)
+            val manifestChunks = json.optJSONArray("archive_chunks")
+            val parts: List<ByteArray> = if (manifestChunks != null) {
+                val expectedTotal = json.optLong("archive_size", -1L)
+                require(expectedTotal in 1..(20L * 1024 * 1024)) { "Некорректный размер архива" }
+                require(manifestChunks.length() in 1..64) { "Некорректное количество частей архива" }
+                val allowedPrefix = "app:/DriveProxy/$nickname/responses/$requestId/"
+                val semaphore = Semaphore(3)
+                coroutineScope {
+                    (0 until manifestChunks.length()).map { position ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val item = manifestChunks.getJSONObject(position)
+                                val index = item.getInt("index")
+                                val partPath = item.getString("path")
+                                val expectedSize = item.getInt("size")
+                                val expectedHash = item.getString("sha256")
+                                require(index == position) { "Нарушен порядок частей архива" }
+                                require(partPath.startsWith(allowedPrefix) && partPath.endsWith(".bin")) { "Некорректный путь части архива" }
+                                require(expectedSize in 1..(512 * 1024)) { "Некорректный размер части архива" }
+                                val partHref = http.newCall(
+                                    Request.Builder().url("$API/resources/download?path=${enc(partPath)}")
+                                        .header("Authorization", "OAuth $token").get().build()
+                                ).execute().use { response ->
+                                    val body = response.body?.string().orEmpty()
+                                    if (!response.isSuccessful) error(parseError(body, "Не удалось получить ссылку на часть ${index + 1}"))
+                                    JSONObject(body).getString("href")
+                                }
+                                val bytes = http.newCall(Request.Builder().url(partHref).get().build()).execute().use { response ->
+                                    if (!response.isSuccessful) error("Ошибка скачивания части ${index + 1}: HTTP ${response.code}")
+                                    response.body?.bytes() ?: ByteArray(0)
+                                }
+                                require(bytes.size == expectedSize) { "Размер части ${index + 1} не совпадает с манифестом" }
+                                val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+                                    .joinToString("") { "%02x".format(it) }
+                                require(hash.equals(expectedHash, ignoreCase = true)) { "Контрольная сумма части ${index + 1} не совпадает" }
+                                bytes
+                            }
+                        }
+                    }.awaitAll()
+                }.also { downloaded ->
+                    require(downloaded.sumOf { it.size.toLong() } == expectedTotal) { "Размер собранного архива не совпадает с манифестом" }
+                }
+            } else {
+                // Older PC clients publish a single archive_path.
+                val archivePath = json.optString("archive_path")
+                require(archivePath.startsWith("app:/DriveProxy/")) { "Некорректный путь архива на Диске" }
+                val archiveHref = http.newCall(
+                    Request.Builder().url("$API/resources/download?path=${enc(archivePath)}")
+                        .header("Authorization", "OAuth $token").get().build()
+                ).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) error(parseError(body, "Не удалось получить ссылку на архив (${response.code})"))
+                    JSONObject(body).getString("href")
+                }
+                listOf(http.newCall(Request.Builder().url(archiveHref).get().build()).execute().use { response ->
+                    if (!response.isSuccessful) error("Ошибка скачивания архива: HTTP ${response.code}")
+                    val bytes = response.body?.bytes() ?: ByteArray(0)
+                    require(bytes.isNotEmpty() && bytes.size <= 20 * 1024 * 1024) { "Архив пуст или превышает 20 МБ" }
+                    bytes
+                })
+            }
+            archiveFile.outputStream().use { output -> parts.forEach { output.write(it) } }
+            val elapsed = (System.nanoTime() - started) / 1_000_000
+            android.util.Log.i("DriveProxy", "MHTML download+assembly: ${archiveFile.length()} bytes, ${parts.size} parts, ${elapsed} ms")
             archiveLocalPath = archiveFile.absolutePath
         }
         val result = PageResponse(
