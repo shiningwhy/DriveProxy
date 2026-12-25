@@ -349,7 +349,9 @@ class DriveProxyApp:
                 scroll_y = float(payload.get("scroll_y", 0))
                 # Accept both the current normalized protocol and older APKs
                 # that still send 412x915 CSS-pixel coordinates.
-                if 1 < x <= 412 and 1 < y <= 915:
+                if x > 1 or y > 1:
+                    if not (0 <= x <= 412 and 0 <= y <= 915):
+                        raise ValueError("Координаты старого клиента выходят за пределы экрана 412×915.")
                     x /= 412.0
                     y /= 915.0
                     scroll_y /= 915.0
