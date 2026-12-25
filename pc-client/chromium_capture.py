@@ -98,20 +98,39 @@ class ChromiumSession:
         self.cdp("Page.reload", {"ignoreCache": False})
         self._wait_for_network_quiet(timeout=12.0, quiet=1.0)
 
-    def tap(self, x, y, scroll_viewports=0):
-        """Replay a tap using normalized screen coordinates, independent of device dimensions."""
+    def tap(self, x, y, scroll_x=0, scroll_y=0, viewport_width=0):
+        """Replay a tap after converting Android WebView CSS pixels to Chromium CSS pixels."""
         metrics = self.cdp("Runtime.evaluate", {
             "expression": "({width: window.innerWidth, height: window.innerHeight})",
             "returnByValue": True
         }).get("result", {}).get("value", {})
-        width = max(1, float(metrics.get("width", 412)))
-        height = max(1, float(metrics.get("height", 915)))
-        viewport_scroll = max(0, float(scroll_viewports)) * height
+        width = max(1.0, float(metrics.get("width", 412)))
+        height = max(1.0, float(metrics.get("height", 915)))
+
+        # New clients send CSS-pixel coordinates and the actual WebView CSS width.
+        # Older clients send normalized coordinates (or 412x915 physical pixels).
+        if viewport_width and float(viewport_width) > 1:
+            factor = width / float(viewport_width)
+            px = float(x) * factor
+            py = float(y) * factor
+            sx = float(scroll_x) * factor
+            sy = float(scroll_y) * factor
+        else:
+            px = float(x) * width
+            py = float(y) * height
+            sx = 0.0
+            sy = float(scroll_y) * height
+
+        sx = max(0.0, sx)
+        sy = max(0.0, sy)
         self.cdp("Runtime.evaluate", {
-            "expression": f"window.scrollTo(0, {viewport_scroll:.4f})"
+            "expression": f"window.scrollTo({sx:.4f}, {sy:.4f})"
         })
-        px = min(width, max(0, float(x) * width))
-        py = min(height, max(0, float(y) * height))
+        px = min(width - 1, max(0, px))
+        py = min(height - 1, max(0, py))
+        self.cdp("Input.dispatchMouseEvent", {
+            "type": "mouseMoved", "x": px, "y": py, "button": "none"
+        })
         self.cdp("Input.dispatchMouseEvent", {
             "type": "mousePressed", "x": px, "y": py,
             "button": "left", "clickCount": 1
