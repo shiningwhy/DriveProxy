@@ -11,6 +11,7 @@ import time
 import tkinter as tk
 import urllib.parse
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from chromium_capture import ChromiumSession
 from pathlib import Path
@@ -462,17 +463,18 @@ class DriveProxyApp:
                 if not archive or len(archive) > MAX_RESPONSE_BYTES:
                     raise ValueError("Архив страницы пуст или превышает лимит 20 МБ.")
                 archive_name = f"{request_id}.mhtml"
-                archive_path = f"app:/DriveProxy/driveproxy/responses/{archive_name}"
                 result = {
                     "id": request_id, "url": final_url, "filename": archive_name,
                     "title": title, "status_code": 200,
                     "content_type": "application/x-mimearchive",
-                    "archive_path": archive_path, "archive_size": len(archive),
+                    "archive_size": len(archive),
                     "created_at": int(time.time() * 1000), "text": "",
                 }
-                self.upload_response(request_id, result, archive_bytes=archive)
+                upload_started = time.perf_counter()
+                chunks = self.upload_response(request_id, result, archive_bytes=archive)
+                upload_ms = int((time.perf_counter() - upload_started) * 1000)
                 self.cleanup_old_responses(keep=2)
-                self.log(f"Архив Chromium отправлен на телефон: {len(archive)} байт (HTML и связанные ресурсы).")
+                self.log(f"Архив отправлен: {len(archive)} байт, {chunks} частей по 512 КБ, передача {upload_ms} мс.")
                 self.set_status("Архив страницы отправлен на Яндекс Диск")
         except Exception as exc:
             error_text = f"Drive Proxy: Chromium не смог сохранить страницу.\\n\\n{exc}"
@@ -557,28 +559,55 @@ class DriveProxyApp:
 
     def upload_response(self, request_id, payload, archive_bytes=None):
         folder = "app:/DriveProxy/driveproxy/responses"
+        uploaded_chunks = 0
         if archive_bytes is not None:
-            archive_path = payload["archive_path"]
-            upload = self.api("GET", "/resources/upload", params={"path": archive_path, "overwrite": "true"})
-            upload.raise_for_status()
-            href = upload.json()["href"]
-            put = self.session.put(
-                href, data=archive_bytes,
-                headers={"Content-Type": "application/x-mimearchive"}, timeout=120
-            )
-            put.raise_for_status()
+            chunk_size = 512 * 1024
+            chunk_folder = f"{folder}/{request_id}"
+            created = self.api("PUT", "/resources", params={"path": chunk_folder})
+            if created.status_code not in (201, 202, 409):
+                created.raise_for_status()
 
-        # Publish the JSON pointer only after the archive upload has completed.
+            chunks = []
+            for index, offset in enumerate(range(0, len(archive_bytes), chunk_size)):
+                data = archive_bytes[offset:offset + chunk_size]
+                chunks.append({
+                    "index": index,
+                    "path": f"{chunk_folder}/chunk-{index:04d}.bin",
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "data": data,
+                })
+
+            def upload_chunk(chunk):
+                upload = self.api("GET", "/resources/upload",
+                                  params={"path": chunk["path"], "overwrite": "true"})
+                upload.raise_for_status()
+                put = self.session.put(
+                    upload.json()["href"], data=chunk["data"],
+                    headers={"Content-Type": "application/octet-stream"}, timeout=120
+                )
+                put.raise_for_status()
+                return {key: chunk[key] for key in ("index", "path", "size", "sha256")}
+
+            completed = [None] * len(chunks)
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futures = [pool.submit(upload_chunk, chunk) for chunk in chunks]
+                for future in as_completed(futures):
+                    item = future.result()
+                    completed[item["index"]] = item
+            payload["archive_chunks"] = completed
+            payload["archive_chunk_size"] = chunk_size
+            uploaded_chunks = len(completed)
+
+        # Publish the manifest only after every chunk has been uploaded.
         path = f"{folder}/{request_id}.json"
         content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         upload = self.api("GET", "/resources/upload", params={"path": path, "overwrite": "true"})
         upload.raise_for_status()
-        href = upload.json()["href"]
-        put = self.session.put(
-            href, data=content,
-            headers={"Content-Type": "application/json; charset=utf-8"}, timeout=60
-        )
+        put = self.session.put(upload.json()["href"], data=content,
+                               headers={"Content-Type": "application/json; charset=utf-8"}, timeout=60)
         put.raise_for_status()
+        return uploaded_chunks
 
     def cleanup_old_responses(self, keep=2):
         """Keep only the two most recently modified response files on Yandex Disk."""
@@ -588,25 +617,24 @@ class DriveProxyApp:
             return
         response.raise_for_status()
         items = response.json().get("_embedded", {}).get("items", [])
-        files = [item for item in items if item.get("type") == "file" and item.get("name", "").lower().endswith((".json", ".mhtml"))]
-        files.sort(key=lambda item: item.get("modified", ""), reverse=True)
-        newest_ids = []
-        for item in files:
-            request_id = os.path.splitext(item.get("name", ""))[0]
-            if request_id not in newest_ids:
-                newest_ids.append(request_id)
-        keep_ids = set(newest_ids[:keep])
-        for item in files:
-            request_id = os.path.splitext(item.get("name", ""))[0]
-            if request_id in keep_ids:
+        response_files = [item for item in items if item.get("type") == "file" and item.get("name", "").lower().endswith((".json", ".mhtml"))]
+        response_files.sort(key=lambda item: item.get("modified", ""), reverse=True)
+        keep_ids = {os.path.splitext(item.get("name", ""))[0] for item in response_files[:keep]}
+        for item in items:
+            name = item.get("name", "")
+            request_id = name if item.get("type") == "dir" else os.path.splitext(name)[0]
+            is_response = item.get("type") == "dir" or (
+                item.get("type") == "file" and name.lower().endswith((".json", ".mhtml"))
+            )
+            if not is_response or request_id in keep_ids:
                 continue
             path = item.get("path")
             if not path:
                 continue
-            deleted = self.api("DELETE", "/resources", params={"path": path})
+            deleted = self.api("DELETE", "/resources", params={"path": path, "permanently": "true"})
             if deleted.status_code not in (202, 204, 404):
                 deleted.raise_for_status()
-            self.log(f"Удалён старый ответ: {item.get('name', path)}")
+            self.log(f"Удалён старый ответ: {name or path}")
 
     def close(self):
         self.running = False
