@@ -351,7 +351,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                                 if (dx * dx + dy * dy < 400f && !busy && pendingId.isBlank()) {
                                                                     // Convert Android view pixels to CSS pixels. The PC maps this CSS
                                                                     // viewport to Chromium's 412px mobile viewport using the measured width.
-                                                                    val pageScale = (view as WebView).scale.coerceAtLeast(0.01f)
+                                                                    val pageScale = (view as WebView).getScale().coerceAtLeast(0.01f)
                                                                     val viewportWidthCss = view.width.toFloat() / pageScale
                                                                     val tapX = event.x / pageScale
                                                                     val tapY = event.y / pageScale
