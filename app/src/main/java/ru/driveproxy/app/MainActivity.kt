@@ -349,10 +349,14 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                                 val dx = event.x - downX
                                                                 val dy = event.y - downY
                                                                 if (dx * dx + dy * dy < 400f && !busy && pendingId.isBlank()) {
-                                                                    // Normalized coordinates are mapped to Chromium's actual viewport on the PC.
-                                                                    val tapX = (event.x / view.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                                                    val tapY = (event.y / view.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                                                    val remoteScroll = (view.scrollY.toFloat() / view.height.coerceAtLeast(1)).coerceAtLeast(0f)
+                                                                    // Convert Android view pixels to CSS pixels. The PC maps this CSS
+                                                                    // viewport to Chromium's 412px mobile viewport using the measured width.
+                                                                    val pageScale = view.scale.coerceAtLeast(0.01f)
+                                                                    val viewportWidthCss = view.width.toFloat() / pageScale
+                                                                    val tapX = event.x / pageScale
+                                                                    val tapY = event.y / pageScale
+                                                                    val remoteScrollX = view.scrollX.toFloat() / pageScale
+                                                                    val remoteScrollY = view.scrollY.toFloat() / pageScale
                                                                     view.postDelayed({
                                                                         val hit = (view as WebView).hitTestResult
                                                                         val externalAnchor = hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE &&
@@ -361,7 +365,7 @@ private fun DriveProxyScreen(incomingSharedUrl: String, onSharedConsumed: () -> 
                                                                             busy = true
                                                                             restoreScrollY = view.scrollY
                                                                             scope.launch {
-                                                                                sendTap(pageUrl, tapX, tapY, remoteScroll, nickname, prefs,
+                                                                                sendTap(pageUrl, tapX, tapY, remoteScrollX, remoteScrollY, viewportWidthCss, nickname, prefs,
                                                                                     onSent = { id ->
                                                                                         pendingId = id
                                                                                         prefs.pendingRequestId = id
@@ -652,7 +656,9 @@ private suspend fun sendTap(
     pageUrl: String,
     x: Float,
     y: Float,
+    scrollX: Float,
     scrollY: Float,
+    viewportWidth: Float,
     nickname: String,
     prefs: AppPrefs,
     onSent: (String) -> Unit,
@@ -671,7 +677,10 @@ private suspend fun sendTap(
             .put("url", pageUrl)
             .put("x", x.toDouble())
             .put("y", y.toDouble())
+            .put("scroll_x", scrollX.toDouble())
             .put("scroll_y", scrollY.toDouble())
+            .put("viewport_width", viewportWidth.toDouble())
+            .put("coordinate_space", "css")
             .put("created_at", System.currentTimeMillis() / 1000)
             .put("source", "android")
             .toString(2)
